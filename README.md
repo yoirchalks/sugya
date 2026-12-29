@@ -582,6 +582,23 @@ Construct an instance:
 א.יוםהולדת()
 ```
 
+Use `בנה` inside a class for custom initialization. The constructor arguments
+need not match the field list:
+
+```text
+מינא נקודה(מנינא x, מנינא y) {
+    בנה(מנינא א, מנינא ב) {
+        דידי.x = א * 2
+        דידי.y = ב * 3
+    }
+}
+
+יהא פ = נקודה(4, 5)
+```
+
+When `בנה` is absent, the positional constructor generated from the fields is
+used as before.
+
 `דידי` refers to the current instance.
 
 Object assignment creates a shared reference:
@@ -646,7 +663,6 @@ The current implementation supports:
 
 The current implementation does not yet support:
 
-- custom constructors
 - inheritance
 - polymorphism
 - private fields

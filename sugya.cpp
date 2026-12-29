@@ -556,6 +556,7 @@ struct Compiler {
     static const size_t maxArguments=6;
 
     map<string,vector<Variable>> classes;
+    set<string> customConstructors;
     set<string> fixed;      // constants of the function being emitted
     // Constants of the main program with a simple value, which functions share.
     // Each use there evaluates these tokens again. Empty if it is not simple.
@@ -638,6 +639,39 @@ struct Compiler {
     void construct(string type) {
         if(shapes.count(type)) { constructShape(type); return; }
         auto& fields=classes.at(type);
+        auto allocate=[&]() {
+            unsigned mask=0;
+            for(size_t i=0;i<fields.size();++i)
+                if(managed(fields[i].type)) mask|=1u<<i;
+            target.argument(0,fields.size());
+            target.argument(1,mask);
+            target.runtime("sugya_object");
+        };
+        if(customConstructors.count(type)) {
+            string name=type+".בנה";
+            auto& f=functions.at(name);
+            allocate();
+            target.push();
+            target.push();
+            size_t count=1;
+            if(!take(")")) {
+                do {
+                    Type actual=expr();
+                    if(count>=f.args.size())
+                        throw runtime_error("מספר ארגומנטים שגוי "+name);
+                    if(actual!=f.args[count].type)
+                        throw runtime_error("סוג ארגומנט שגוי "+f.args[count].name);
+                    target.push(); ++count;
+                } while(take(","));
+                expect(")");
+            }
+            if(count!=f.args.size()) throw runtime_error("מספר ארגומנטים שגוי "+name);
+            target.prepareCall(count);
+            while(count) target.popArgument(--count);
+            target.call(f.label);
+            target.pop();
+            return;
+        }
         unsigned mask=0;
         for(size_t i=0;i<fields.size();++i) {
             if(i) expect(",");
@@ -1398,7 +1432,7 @@ struct Compiler {
                     } else tokens={"הדרן"};
                 } else if(peek()=="ואי") throw runtime_error("חסר } לפני ואי לאו");
                 else if(peek()=="{") throw runtime_error("פתיחת בלוק לא צפויה");
-                if(peek()=="מהלך" || peek()=="אמר" || peek()=="מינא" ||
+                if(peek()=="מהלך" || peek()=="אמר" || peek()=="בנה" || peek()=="מינא" ||
                    peek()=="כל" || peek()=="אי" || peek()=="ואי") {
                     if(k+1==rows.size() || rows[k+1].second.front()!="{")
                         throw runtime_error("חסר {");
@@ -1429,18 +1463,29 @@ struct Compiler {
                 if(!peek().empty()) throw runtime_error("חתימה לא חוקית");
                 continue;
             }
-            if(!owner.empty() && current.empty() && peek()!="מהלך" && peek()!="אמר") {
+            if(!owner.empty() && current.empty() && peek()!="מהלך" && peek()!="אמר" && peek()!="בנה") {
                 if(take("הדרן") && peek().empty()) { owner.clear(); continue; }
                 throw runtime_error("נדרשת פעולה");
             }
-            if (peek()=="מהלך" || peek()=="אמר") {
+            if (peek()=="מהלך" || peek()=="אמר" || peek()=="בנה") {
                 if (nesting || !current.empty()) throw runtime_error("פעולה בתוך בלוק");
-                if (!take("מהלך")) { expect("אמר"); expect("רב"); }
+                bool constructor=peek()=="בנה";
                 Type returns=integer;
-                if(pos+1<tokens.size() && tokens[pos+1]!="(") returns=typeName();
-                current=identifier();
-                if(!owner.empty()) { current=owner+"."+current; owners[current]=owner; }
-                else {
+                if(constructor) {
+                    if(owner.empty()) throw runtime_error("בנה מחוץ למינא");
+                    take("בנה");
+                    current=owner+".בנה";
+                    if(customConstructors.count(owner)) throw runtime_error("בונה כפול");
+                    customConstructors.insert(owner);
+                } else {
+                    if (!take("מהלך")) { expect("אמר"); expect("רב"); }
+                    if(pos+1<tokens.size() && tokens[pos+1]!="(") returns=typeName();
+                    current=identifier();
+                    if(!owner.empty()) { current=owner+"."+current; owners[current]=owner; }
+                }
+                if(!owner.empty()) {
+                    owners[current]=owner;
+                } else {
                     if(shapes.erase(current)) classes.erase(current);
                     if(classes.count(current) || imported.count(current)) throw runtime_error("שם כפול");
                 }

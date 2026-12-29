@@ -40,10 +40,10 @@ behavior is explicitly described elsewhere in this guide.
 |---|---|---|
 | Classes | ✅ | Declared with `מינא`; fields define the positional constructor. |
 | Constructors generated from fields | ✅ | Constructor arguments are positional and type checked. |
+| Custom constructors | ✅ | `בנה(...)` inside a class initializes a newly allocated instance. |
 | Instance methods | ✅ | Methods receive `דידי` as a borrowed object reference. |
 | Shared object references | ✅ | Assigning an object variable aliases the same mutable object. |
 | Automatic reference counting | ✅ | Strings and objects use the runtime `Value` reference count. |
-| Custom constructors | Planned | No custom constructor syntax or body exists yet. |
 | Objects inside objects | ✅ | Fields may hold objects of classes declared earlier. |
 | Inheritance | Planned | No base-class or subclass model exists. |
 | Polymorphism | Planned | Methods are resolved by the statically known class. |

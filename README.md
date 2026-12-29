@@ -673,6 +673,8 @@ with `בנה` needs its own, which normally starts by calling the parent's:
 cannot be extended so that an object could contain itself, and the shapes of
 `כוותא` cannot be extended.
 
+`תולדת` and `אב` are reserved words.
+
 See [examples/inheritance.sugya](examples/inheritance.sugya).
 
 ### Arrays

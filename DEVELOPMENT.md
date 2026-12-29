@@ -447,6 +447,8 @@ other marks counted elements. The fields of an array are its length, its capacit
 and a pointer to a separate buffer, which can move when the array grows. Generated
 code never reads them.
 
+Bits 32 to 61 hold the class number of an object, which selects its methods.
+
 If a new reference-bearing field type is added, update:
 
 - the class field model

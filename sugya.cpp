@@ -672,8 +672,9 @@ struct Compiler {
         }
     }
     // אב has been read: the parent's own version of a method, on this object.
-    // It is not reserved: a variable with this name comes first.
     Type parentCall() {
+        if(!owners.count(current) || parentOf(owners.at(current)).empty())
+            throw runtime_error("אב מחוץ למינא שיש לו תולדת");
         Type parent=parentOf(owners.at(current));
         expect(".");
         string member=identifier();
@@ -1094,7 +1095,7 @@ struct Compiler {
         string name=next();
         unsigned char c=name[0];
         if (!(isalpha(c)||c=='_'||c>=128) || name=="יהא" || name=="הדרן" ||
-            name=="תא" || name=="כל" || name=="אי" || name=="מהלך" || name=="אמר" || name=="הדר" || name=="ואי" || name=="פוק" || name=="זיל" || name=="אין" || name=="לאו" || name=="בעי" || name=="צרף" || name=="מינא" || name=="סדרא")
+            name=="תא" || name=="כל" || name=="אי" || name=="מהלך" || name=="אמר" || name=="הדר" || name=="ואי" || name=="פוק" || name=="זיל" || name=="אין" || name=="לאו" || name=="בעי" || name=="צרף" || name=="מינא" || name=="סדרא" || name=="תולדת" || name=="אב")
             throw runtime_error("שם לא חוקי");
         return name;
     }
@@ -1270,8 +1271,7 @@ struct Compiler {
                 if(classes.count(t)) { construct(t); type=t; }
                 else { callFunction(t); type=functions.at(t).returns; call=true; }
                 owned=managed(type);
-            } else if (t=="אב" && peek()=="." && !slots.count(t) && owners.count(current) &&
-                       !parentOf(owners.at(current)).empty()) {
+            } else if (t=="אב") {
                 type=parentCall();
                 owned=managed(type);
                 call=true;
@@ -1475,7 +1475,8 @@ struct Compiler {
             if(constant) ++pos;
             bool declare=constant || take("יהא");
             size_t start=pos;
-            string name=identifier();
+            bool parent=!declare && peek()=="אב"; // only its methods, below
+            string name=parent?next():identifier();
             vector<string> path;
             if(!declare) while(take(".")) path.push_back(identifier());
             if(!declare && peek()=="[") {
@@ -1612,8 +1613,7 @@ struct Compiler {
                 if(classes.count(owner) || functions.count(owner)) throw runtime_error("שם כפול");
                 auto& fields=classes[owner];
                 declared[owner]={"",int(declared.size())+1,line};
-                // תולדת is not reserved. The parent follows the fields, but its
-                // fields come first.
+                // The parent follows the fields, but its fields come first.
                 for(size_t i=pos;i<tokens.size();++i) if(tokens[i]==")" && i+1<tokens.size()) {
                     if(tokens[i+1]!="תולדת" || i+3!=tokens.size()) throw runtime_error("חתימה לא חוקית");
                     string parent=tokens[i+2];

@@ -599,6 +599,10 @@ need not match the field list:
 When `בנה` is absent, the positional constructor generated from the fields is
 used as before.
 
+Until `בנה` sets them, number fields are zero, and text and array fields are
+empty. It must set every field that holds an object, or the program stops with an
+error.
+
 `דידי` refers to the current instance.
 
 Object assignment creates a shared reference:
@@ -615,6 +619,61 @@ object is freed only after the last reference is released.
 
 See [examples/people.sugya](examples/people.sugya) and
 [examples/alias.sugya](examples/alias.sugya).
+
+### Inheritance
+
+`תולדת` after the fields names a parent class, declared earlier:
+
+```text
+מינא חיה(מילתא שם) {
+    מהלך מילתא קול() {
+        הדר "..."
+    }
+
+    מהלך הצג() {
+        תא שמע(דידי.שם צרף ": " צרף דידי.קול())
+    }
+}
+
+מינא כלב(מנינא גיל) תולדת חיה {
+    מהלך מילתא קול() {
+        הדר "הב"
+    }
+}
+
+יהא א ליהוי כלב("רקסי", 3)
+א.הצג()
+```
+
+This prints `רקסי: הב`. A subclass has the fields and methods of its parent, and
+may add more. The parent's fields come first in the generated constructor.
+
+A subclass may replace a method, with the same parameter types and return type. The
+class of the object decides which one is called, even inside a method of the
+parent, as in `הצג` above. Inside a subclass, `אב.קול()` calls the parent's version.
+
+An object of a subclass can be used wherever its parent is required: in variables,
+fields, arguments, return values and array elements. An array literal of different
+subclasses is an array of the nearest class they share. A `סדרא כלב` cannot be used
+as a `סדרא חיה`.
+
+A subclass that adds no fields inherits `בנה`. One that adds fields to a parent
+with `בנה` needs its own, which normally starts by calling the parent's:
+
+```text
+מינא חתול(מנינא נשמות) תולדת חיה {
+    בנה(מילתא שם) {
+        אב.בנה(שם)
+        דידי.נשמות ליהוי 9
+    }
+}
+```
+
+`אב.בנה` works even if the parent has only the generated constructor. A class
+cannot be extended so that an object could contain itself, and the shapes of
+`כוותא` cannot be extended.
+
+See [examples/inheritance.sugya](examples/inheritance.sugya).
 
 ### Arrays
 
@@ -654,7 +713,9 @@ The current implementation supports:
 
 - classes
 - generated positional constructors
+- custom constructors
 - instance methods
+- inheritance and overridden methods
 - public fields
 - shared object references
 - automatic reference counting
@@ -663,8 +724,6 @@ The current implementation supports:
 
 The current implementation does not yet support:
 
-- inheritance
-- polymorphism
 - private fields
 - interfaces
 

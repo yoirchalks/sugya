@@ -70,24 +70,30 @@ static Value *alloc_value(size_t bytes,size_t mask) {
 }
 // An array is an object of three fields: length, capacity and a separate buffer,
 // so that it can grow while references to it stay valid. These mask bits are
-// beyond the 30 fields of a class.
+// beyond the 30 fields of a class, and beyond its number, which the compiler puts
+// in the upper half of the mask to select methods.
+#define FIELDS (((size_t)1<<30)-1)
 #define ARRAY ((size_t)1<<(sizeof(size_t)*8-1))
 #define COUNTED_ITEMS (ARRAY>>1)
 static void free_items(Value *v);
+static void fail(const char *message);
 Value *sugya_copy(const char *s);
 Value *sugya_object(size_t count,size_t mask){return alloc_value(count*8,mask);}
+// Only an object field that בנה has not set yet is null.
 Value *sugya_retain(Value *v) {
+    if(!v) fail("שדה ללא ערך");
     if(v->refs==SIZE_MAX) abort();
     ++v->refs;
     if(getenv("SUGYA_TRACE")) fprintf(stderr,"retain %p refs=%zu\n",(void*)v,v->refs);
     return v;
 }
 void sugya_release(Value *v) {
+    if(!v) return;
     --v->refs;
     if(getenv("SUGYA_TRACE")) fprintf(stderr,"release %p refs=%zu\n",(void*)v,v->refs);
     if(v->refs) return;
     if(v->mask&ARRAY) { free_items(v); free(v); return; }
-    for(size_t bits=v->mask,i=0;bits;bits>>=1,++i)
+    for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
         if(bits&1) sugya_release((Value*)v->fields[i]);
     free(v);
 }
@@ -95,6 +101,12 @@ static void fail(const char *message) {
     utf8_console();
     fprintf(stderr,"קשיא: %s\n",message);
     exit(1);
+}
+// Check a new object after בנה, so that no other code meets a null field.
+Value *sugya_ready(Value *v) {
+    for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
+        if((bits&1) && !v->fields[i]) fail("בנה לא נתן ערך לכל השדות");
+    return v;
 }
 // For window.c.
 void sugya_fail(const char *message){fail(message);}

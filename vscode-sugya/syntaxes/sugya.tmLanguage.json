@@ -64,6 +64,21 @@
     "declarations": {
       "patterns": [
         {
+          "match": "(?<=\\))(\\s*)(תולדת)(\\s+)([^\\s({]+)",
+          "captures": {
+            "2": {
+              "name": "storage.modifier.extends.sugya"
+            },
+            "4": {
+              "name": "entity.other.inherited-class.sugya"
+            }
+          }
+        },
+        {
+          "name": "storage.type.function.constructor.sugya",
+          "match": "^\\s*בנה(?=\\s*\\()"
+        },
+        {
           "match": "(מינא)(\\s+)([^\\s({]+)",
           "captures": {
             "1": {
@@ -110,6 +125,10 @@
         {
           "name": "variable.language.this.sugya",
           "match": "(?<![\\p{L}\\p{N}_])דידי(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "variable.language.super.sugya",
+          "match": "(?<![\\p{L}\\p{N}_.])אב(?=\\.)"
         },
         {
           "name": "keyword.control.header.sugya",

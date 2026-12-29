@@ -62,6 +62,9 @@ struct Target {
     virtual void printNumber()=0;
     virtual void leave()=0;
     virtual string function(string label,int variables)=0; // wrap code with a frame
+    // Jump to the label for the class of the first argument, or to the last label.
+    // The arguments stay in place, so the method returns directly to the caller.
+    virtual string dispatch(string label,const map<int,string>& cases,string otherwise)=0;
     virtual string header()=0;
     virtual string footer()=0;
     virtual string literal(string label,string bytes)=0;
@@ -142,6 +145,14 @@ struct X86: Target {
     string function(string label,int variables) override {
         return label+":\n  push rbp\n  mov rbp, rsp\n  sub rsp, "+to_string(16*((variables+1)/2))
             +"\n"+code.str()+"  xor eax, eax\n  leave\n  ret\n";
+    }
+    string choose(string object,const map<int,string>& cases,string otherwise) {
+        string result="  mov r11, ["+object+" + 8]\n  shr r11, 32\n";
+        for(auto& item:cases) result+="  cmp r11, "+to_string(item.first)+"\n  je "+item.second+"\n";
+        return result+"  jmp "+otherwise+"\n";
+    }
+    string dispatch(string label,const map<int,string>& cases,string otherwise) override {
+        return label+":\n"+choose("rdi",cases,otherwise);
     }
     string header() override { return ".intel_syntax noprefix\n.text\n.globl "+prefix+"main\n"; }
     string footer() override { return ".data\nLfmt: .asciz \"%lld\\n\"\n"; }
@@ -301,12 +312,16 @@ struct WindowsX86: X86 {
             +to_string(bytes)+"\n"+code.str()
             +"  xor eax, eax\n  leave\n  ret\n"+label+" ENDP\n";
     }
+    string dispatch(string label,const map<int,string>& cases,string otherwise) override {
+        return label+" PROC\n"+choose("rcx",cases,otherwise)+label+" ENDP\n";
+    }
     string header() override {
         // Only these are declared by use, since window.c is not always linked.
         string modules;
         for(auto& name:moduleCalls) modules+="EXTERN "+name+":PROC\n";
         return "OPTION CASEMAP:NONE\n.code\nPUBLIC main\n"
             "EXTERN sugya_object:PROC\n"
+            "EXTERN sugya_ready:PROC\n"
             "EXTERN sugya_retain:PROC\n"
             "EXTERN sugya_release:PROC\n"
             "EXTERN sugya_copy:PROC\n"
@@ -445,6 +460,16 @@ struct Arm64: Target {
         leave();
         return code.str();
     }
+    string dispatch(string label,const map<int,string>& cases,string otherwise) override {
+        code.str("");
+        code<<label<<":\n  ldr x9, [x0, #8]\n  lsr x9, x9, #32\n";
+        for(auto& item:cases) {
+            immediate("x10",item.first);
+            code<<"  cmp x9, x10\n  b.eq "<<item.second<<"\n";
+        }
+        code<<"  b "<<otherwise<<"\n";
+        return code.str();
+    }
     string header() override { return ".text\n.p2align 2\n.globl "+prefix+"main\n"; }
     string footer() override { return ".data\n"; }
     string literal(string label,string bytes) override {
@@ -557,6 +582,120 @@ struct Compiler {
 
     map<string,vector<Variable>> classes;
     set<string> customConstructors;
+    // A subclass starts with the fields of its parent, so it can stand in for it.
+    struct Class { string parent; int id, line; };
+    map<string,Class> declared; // classes of the program
+    map<string,string> dispatchers; // methods called by the class of the object
+    string parentOf(const Type& t) {
+        auto found=declared.find(t);
+        return found==declared.end()?"":found->second.parent;
+    }
+    // Whether a value of one type may be used where another is required. Arrays
+    // must match exactly, since a subclass array cannot accept a parent object.
+    bool fits(Type actual,const Type& required) {
+        for(;!actual.empty();actual=parentOf(actual)) if(actual==required) return true;
+        return false;
+    }
+    // The function that a class uses for a method, its own or an inherited one.
+    string findMethod(const Type& type,const string& member) {
+        for(Type t=type;!t.empty();t=parentOf(t))
+            if(functions.count(t+"."+member)) return t+"."+member;
+        throw runtime_error("פעולה לא מוכרת "+type+"."+member);
+    }
+    // The class whose בנה creates an object, or empty for the generated constructor.
+    Type constructorOwner(Type type) {
+        while(!type.empty() && !customConstructors.count(type)) type=parentOf(type);
+        return type;
+    }
+    // Where to call a method, given the class known here. Only a method that some
+    // subclass replaces needs to look at the object.
+    string methodLabel(const Type& type,const string& member) {
+        string name=findMethod(type,member), key=type+"."+member;
+        if(member=="בנה") return functions.at(name).label;
+        if(dispatchers.count(key)) return dispatchers.at(key);
+        for(auto& item:declared) if(fits(item.first,type) && findMethod(item.first,member)!=name)
+            return dispatchers[key]="Lany"+to_string(dispatchers.size());
+        return functions.at(name).label;
+    }
+    string emitDispatchers() {
+        string result;
+        for(auto& item:dispatchers) {
+            size_t dot=item.first.find('.');
+            Type type=item.first.substr(0,dot);
+            string member=item.first.substr(dot+1), name=findMethod(type,member);
+            map<int,string> cases;
+            for(auto& c:declared) if(fits(c.first,type)) {
+                string own=findMethod(c.first,member);
+                if(own!=name) cases[c.second.id]=functions.at(own).label;
+            }
+            result+=target.dispatch(item.second,cases,functions.at(name).label);
+        }
+        return result;
+    }
+    // Objects are counted, so an object that could hold itself would never be freed.
+    // A field may also hold any subclass of its type.
+    bool reaches(const Type& from,const Type& goal,set<Type>& seen) {
+        for(auto& field:classes.at(from)) for(auto& c:declared) {
+            if(!fits(c.first,element(field.type))) continue;
+            if(c.first==goal) return true;
+            if(seen.insert(c.first).second && reaches(c.first,goal,seen)) return true;
+        }
+        return false;
+    }
+    void checkClasses() {
+        for(auto& item:declared) {
+            const Type& type=item.first;
+            const string& parent=item.second.parent;
+            line=item.second.line;
+            if(parent.empty()) continue;
+            set<Type> seen;
+            if(reaches(type,type,seen)) throw runtime_error(type+" עלול להכיל את עצמו");
+            if(classes.at(type).size()>classes.at(parent).size() && !customConstructors.count(type) &&
+               !constructorOwner(parent).empty())
+                throw runtime_error("ל"+parent+" יש בנה, ולכן גם "+type+" צריך בנה");
+        }
+        // A replacement must accept the same call and return the same type.
+        for(auto& item:functions) {
+            size_t dot=item.first.find('.');
+            if(dot==string::npos) continue;
+            string member=item.first.substr(dot+1);
+            if(member=="בנה") continue;
+            for(Type t=parentOf(item.first.substr(0,dot));!t.empty();t=parentOf(t)) {
+                auto found=functions.find(t+"."+member);
+                if(found==functions.end()) continue;
+                auto &own=item.second, &base=found->second;
+                bool same=own.returns==base.returns && own.args.size()==base.args.size();
+                for(size_t i=1;same && i<own.args.size();++i) same=own.args[i].type==base.args[i].type;
+                line=own.line;
+                if(!same) throw runtime_error("החתימה של "+item.first+" שונה מזו של "+found->first);
+            }
+        }
+    }
+    // אב has been read: the parent's own version of a method, on this object.
+    // It is not reserved: a variable with this name comes first.
+    Type parentCall() {
+        Type parent=parentOf(owners.at(current));
+        expect(".");
+        string member=identifier();
+        expect("(");
+        if(member=="בנה" && constructorOwner(parent).empty()) {
+            // The generated constructor only sets the fields.
+            auto& fields=classes.at(parent);
+            fieldValues(fields);
+            for(size_t i=fields.size();i>0;--i) {
+                bool counted=managed(fields[i-1].type);
+                target.pop();
+                target.store(slot("דידי"),{int(16+8*(i-1))},counted);
+                if(counted) target.runtime("sugya_release");
+            }
+            target.number(0);
+            return integer;
+        }
+        string name=findMethod(parent,member);
+        target.load(slot("דידי"));
+        callFunction(name,true);
+        return functions.at(name).returns;
+    }
     set<string> fixed;      // constants of the function being emitted
     // Constants of the main program with a simple value, which functions share.
     // Each use there evaluates these tokens again. Empty if it is not simple.
@@ -636,54 +775,62 @@ struct Compiler {
         target.push();
         return runtimeCall(name,"sugya_window_shape_",methods.at(name),1);
     }
-    void construct(string type) {
-        if(shapes.count(type)) { constructShape(type); return; }
-        auto& fields=classes.at(type);
-        auto allocate=[&]() {
-            unsigned mask=0;
-            for(size_t i=0;i<fields.size();++i)
-                if(managed(fields[i].type)) mask|=1u<<i;
-            target.argument(0,fields.size());
-            target.argument(1,mask);
-            target.runtime("sugya_object");
-        };
-        if(customConstructors.count(type)) {
-            string name=type+".בנה";
-            auto& f=functions.at(name);
-            allocate();
-            target.push();
-            target.push();
-            size_t count=1;
-            if(!take(")")) {
-                do {
-                    Type actual=expr();
-                    if(count>=f.args.size())
-                        throw runtime_error("מספר ארגומנטים שגוי "+name);
-                    if(actual!=f.args[count].type)
-                        throw runtime_error("סוג ארגומנט שגוי "+f.args[count].name);
-                    target.push(); ++count;
-                } while(take(","));
-                expect(")");
-            }
-            if(count!=f.args.size()) throw runtime_error("מספר ארגומנטים שגוי "+name);
-            target.prepareCall(count);
-            while(count) target.popArgument(--count);
-            target.call(f.label);
-            target.pop();
-            return;
-        }
-        unsigned mask=0;
+    // Save one value for each field.
+    void fieldValues(const vector<Variable>& fields) {
         for(size_t i=0;i<fields.size();++i) {
             if(i) expect(",");
-            if(expr()!=fields[i].type) throw runtime_error("סוג שדה שגוי "+fields[i].name);
-            if(managed(fields[i].type)) mask|=1u<<i;
+            if(!fits(expr(),fields[i].type)) throw runtime_error("סוג שדה שגוי "+fields[i].name);
             target.push();
         }
         expect(")");
+    }
+    // Create an object from the saved field values. The upper half of the mask
+    // holds the class.
+    void createObject(const Type& type) {
+        auto& fields=classes.at(type);
+        long long mask=(long long)declared.at(type).id<<32;
+        for(size_t i=0;i<fields.size();++i) if(managed(fields[i].type)) mask|=1LL<<i;
         target.argument(0,fields.size());
         target.argument(1,mask);
         target.runtime("sugya_object");
         for(size_t i=fields.size();i>0;--i) target.popField(16+8*(i-1));
+    }
+    void construct(string type) {
+        if(shapes.count(type)) { constructShape(type); return; }
+        auto& fields=classes.at(type);
+        Type owner=constructorOwner(type);
+        if(owner.empty()) {
+            fieldValues(fields);
+            createObject(type);
+            return;
+        }
+        // Until בנה sets them, fields are zero, empty text or an empty array. There
+        // is no empty object, so sugya_ready checks that none is missing.
+        bool objects=false;
+        for(auto& field:fields) {
+            if(field.type==textual) {
+                string label="Lstr"+to_string(++serial);
+                literals<<target.literal(label,"");
+                target.stringArgument(label);
+                target.runtime("sugya_copy");
+            } else if(isArray(field.type)) {
+                target.argument(0,0);
+                target.argument(1,managed(element(field.type)));
+                target.runtime("sugya_array");
+            } else {
+                objects=objects||managed(field.type);
+                target.number(0);
+            }
+            target.push();
+        }
+        createObject(type);
+        target.push();
+        callFunction(owner+".בנה",true);
+        target.pop();
+        if(objects) {
+            target.resultArgument();
+            target.runtime("sugya_ready");
+        }
     }
     // סדרא has been read: an element type and an optional initial length follow.
     Type createArray() {
@@ -712,7 +859,11 @@ struct Compiler {
         target.runtime("sugya_array_of");
         while(take(",")) {
             target.push();
-            if(expr()!=item) throw runtime_error("סוג איבר שגוי, נדרש "+item);
+            // Different subclasses make an array of the nearest class they share.
+            Type actual=expr(), shared=item;
+            while(!shared.empty() && !fits(actual,shared)) shared=parentOf(shared);
+            if(shared.empty()) throw runtime_error("סוג איבר שגוי, נדרש "+item);
+            item=shared;
             target.joinArguments(0);
             target.runtime("sugya_extend");
         }
@@ -724,7 +875,7 @@ struct Compiler {
         Type item=element(type);
         if(name=="הוסף") {
             target.push();
-            if(expr()!=item) throw runtime_error("סוג איבר שגוי, נדרש "+item);
+            if(!fits(expr(),item)) throw runtime_error("סוג איבר שגוי, נדרש "+item);
             expect(")");
             target.joinArguments(0);
             target.runtime("sugya_add");
@@ -898,7 +1049,7 @@ struct Compiler {
         target.push();
         expect("=");
         Type actual=expr();
-        if(actual!=type) throw runtime_error("אין להשים "+actual+" במקום "+type);
+        if(!fits(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
         target.push();
         target.prepareCall(3);
         for(int i=2;i>=0;--i) target.popArgument(i);
@@ -914,7 +1065,8 @@ struct Compiler {
     }
     // A method receiver arrives as the result. The callee borrows it, so an owned
     // receiver is saved and released here. The callee owns all other arguments.
-    void callFunction(string name,bool method=false,bool owned=false) {
+    // A method may be called at another label, which selects it by the object.
+    void callFunction(string name,bool method=false,bool owned=false,string label="") {
         if (!functions.count(name)) throw runtime_error("פעולה לא מוכרת "+name);
         auto& f=functions.at(name);
         size_t count=0;
@@ -925,7 +1077,7 @@ struct Compiler {
         if (!take(")")) {
             do {
                 Type type=expr();
-                if(count<f.args.size() && type!=f.args[count].type)
+                if(count<f.args.size() && !fits(type,f.args[count].type))
                     throw runtime_error("סוג ארגומנט שגוי "+f.args[count].name);
                 target.push(); ++count;
             } while (take(","));
@@ -935,7 +1087,7 @@ struct Compiler {
         // Restore in reverse order so nested calls cannot overwrite earlier arguments.
         target.prepareCall(count);
         while (count) target.popArgument(--count);
-        target.call(f.label);
+        target.call(label.empty()?f.label:label);
         if(method && owned) releaseSaved();
     }
     string identifier() {
@@ -1051,6 +1203,7 @@ struct Compiler {
     void number(const Type& type) {
         if (type!=integer) throw runtime_error("ציפיתי למנינא וקיבלתי "+type);
     }
+    bool constructing() { return owners.count(current) && current==owners.at(current)+".בנה"; }
     bool borrowed(string name) { return name=="דידי" && owners.count(current); }
     void cleanup() {
         for (auto& v:types) if (managed(v.second) && !borrowed(v.first)) {
@@ -1117,6 +1270,11 @@ struct Compiler {
                 if(classes.count(t)) { construct(t); type=t; }
                 else { callFunction(t); type=functions.at(t).returns; call=true; }
                 owned=managed(type);
+            } else if (t=="אב" && peek()=="." && !slots.count(t) && owners.count(current) &&
+                       !parentOf(owners.at(current)).empty()) {
+                type=parentCall();
+                owned=managed(type);
+                call=true;
             } else if (!slots.count(t) && !current.empty() && constants.count(t)) {
                 type=constant(t);
                 owned=managed(type);
@@ -1165,13 +1323,15 @@ struct Compiler {
                 if(!classes.count(type)) throw runtime_error("אין פעולות לסוג "+type);
                 // The call may replace the field that holds a borrowed receiver.
                 if(!owned && !variable) { retain(); owned=true; }
-                string name=type+"."+member;
-                callFunction(name,true,owned);
+                string name=findMethod(type,member);
+                callFunction(name,true,owned,methodLabel(type,member));
                 type=functions.at(name).returns;
                 owned=managed(type);
                 call=anyCall=true;
             } else {
                 int offset=fieldOffset(type,member);
+                // In בנה this object may not exist yet, which retaining it reports.
+                if(!owned && !variable && constructing()) { retain(); owned=true; }
                 if(owned) target.push();
                 target.loadField(offset);
                 if(owned) {
@@ -1247,7 +1407,7 @@ struct Compiler {
         target.line(line);
         if (take("הדר")) {
             if (current.empty()) throw runtime_error("הדר מחוץ לפעולה");
-            if(expr()!=functions.at(current).returns) throw runtime_error("סוג החזרה שגוי, נדרש "+functions.at(current).returns);
+            if(!fits(expr(),functions.at(current).returns)) throw runtime_error("סוג החזרה שגוי, נדרש "+functions.at(current).returns);
             cleanup();
             returned=true;
             target.leave();
@@ -1344,6 +1504,11 @@ struct Compiler {
                 repeated.insert(repeated.begin(),"=");
                 tokens.insert(tokens.begin()+pos,repeated.begin(),repeated.end());
             }
+            if(path.size()>1 && peek()=="=" && constructing()) {
+                assignThroughIndex(start,pos);
+                if(!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
+                return;
+            }
             expect("=");
             if (declare) {
                 if (!blocks.empty()) throw runtime_error("יש להכריז על משתנים מחוץ לבלוק");
@@ -1363,7 +1528,7 @@ struct Compiler {
                 Type actual=expr();
                 vector<int> fields;
                 for(auto& key:path) fields.push_back(fieldOffset(type,key));
-                if(actual!=type) throw runtime_error("אין להשים "+actual+" במקום "+type);
+                if(!fits(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
                 // The path is walked only now, since the value may have replaced
                 // objects along it.
                 target.store(offset,fields,managed(type));
@@ -1446,6 +1611,18 @@ struct Compiler {
                 if(shapes.erase(owner)) classes.erase(owner);
                 if(classes.count(owner) || functions.count(owner)) throw runtime_error("שם כפול");
                 auto& fields=classes[owner];
+                declared[owner]={"",int(declared.size())+1,line};
+                // תולדת is not reserved. The parent follows the fields, but its
+                // fields come first.
+                for(size_t i=pos;i<tokens.size();++i) if(tokens[i]==")" && i+1<tokens.size()) {
+                    if(tokens[i+1]!="תולדת" || i+3!=tokens.size()) throw runtime_error("חתימה לא חוקית");
+                    string parent=tokens[i+2];
+                    if(parent==owner || !declared.count(parent))
+                        throw runtime_error("תולדת צריכה מינא שהוגדר קודם: "+parent);
+                    declared[owner].parent=parent;
+                    fields=classes.at(parent);
+                    tokens.resize(i+1);
+                }
                 expect("(");
                 if(!take(")")) {
                     do {
@@ -1527,6 +1704,7 @@ struct Compiler {
             check(item.second.returns);
             for(auto& a:item.second.args) check(a.type);
         }
+        checkClasses();
         ostringstream output;
         auto emit=[&](string name, Function f) {
             current=name;
@@ -1551,6 +1729,7 @@ struct Compiler {
         };
         emit("",{target.symbol("main"),{},integer,0});
         for (auto& item:functions) emit(item.first,item.second);
+        output<<emitDispatchers();
         // The header comes last, once it is known what the program calls.
         string program=target.header()+output.str();
         cout<<(optimize?target.peephole(program):program)

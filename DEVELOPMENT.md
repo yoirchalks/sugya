@@ -45,8 +45,8 @@ behavior is explicitly described elsewhere in this guide.
 | Shared object references | ✅ | Assigning an object variable aliases the same mutable object. |
 | Automatic reference counting | ✅ | Strings and objects use the runtime `Value` reference count. |
 | Objects inside objects | ✅ | Fields may hold objects of classes declared earlier. |
-| Inheritance | Planned | No base-class or subclass model exists. |
-| Polymorphism | Planned | Methods are resolved by the statically known class. |
+| Inheritance | ✅ | `תולדת` names one parent; `אב` calls its version of a method. |
+| Polymorphism | ✅ | An overridden method is chosen by the class of the object. |
 | Private and public properties | Planned | All current fields are public. |
 | Interfaces | Planned | No interface or capability contract exists. |
 | Arbitrary class names | ✅ | Identifier rules allow non-reserved UTF-8 names. |
@@ -717,9 +717,21 @@ Before adding a feature, inspect:
 - `statement()` object assignment handling
 - `runtime.c` object release behavior
 
+A subclass starts with the fields of its parent, so their offsets never change and
+`fits()` can accept it wherever the parent is required. `declared` holds the parent
+and the number of each class. `createObject()` puts the number in the upper half of
+the runtime mask, whose low 30 bits mark the counted fields.
+
+`methodLabel()` calls a method directly unless a subclass of the known class
+replaces it. Otherwise it calls a dispatcher, which `Target::dispatch()` emits after
+all functions. It compares the class number and jumps, leaving the arguments alone.
+
+`checkClasses()` rejects a class whose objects could contain themselves, including
+through a subclass stored in a field, since reference counting would never free
+them.
+
 Potential future features include:
 
-- inheritance
 - nested arrays or other collections
 - object equality
 
@@ -731,7 +743,7 @@ them by changing only `statement()` or only `runtime.c`.
 The current implementation intentionally does not support:
 
 - self-referential classes
-- inheritance
+- more than one parent class
 - nested arrays or collections other than arrays
 - importing other source files
 - a separate intermediate representation

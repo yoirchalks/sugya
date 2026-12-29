@@ -27,6 +27,17 @@
     ],
     "description": "Declare a Sugya class"
   },
+  "Subclass": {
+    "prefix": "subclass",
+    "body": [
+      "מינא ${1:ClassName}(${2:מנינא field}) תולדת ${3:Parent} {",
+      "    מהלך ${4:method}() {",
+      "        $0",
+      "    }",
+      "}"
+    ],
+    "description": "Declare a Sugya class with a parent"
+  },
   "If": {
     "prefix": "if",
     "body": [

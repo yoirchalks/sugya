@@ -262,7 +262,8 @@ mark counts separately. A position outside the text, a negative repeat count, an
 empty `ישן`, or `מספר` on text that is not an integer stops the program with an
 error.
 
-See [examples/text.sugya](examples/text.sugya).
+See [examples/text.sugya](examples/text.sugya) and
+[examples/gematria.sugya](examples/gematria.sugya).
 
 ### Printing
 

@@ -342,4 +342,4 @@ For a finished program that uses this lesson, see
 
 ---
 
-Previous: [Types of numbers](22-number-types.md) | [All lessons](README.md)
+Previous: [Types of numbers](22-number-types.md) | [All lessons](README.md) | Next: [Finding the waves in a signal](24-fft.md)

@@ -1028,6 +1028,107 @@ Value *sugya_math_complex_text(Value *value) {
     return sugya_copy(text);
 }
 
+// The fast Fourier transform. real[] and imaginary[] hold the values, and each
+// function replaces them with the result.
+//
+// The point on the unit circle after k of n equal steps. It is reduced to an eighth
+// of the circle, so that the quarters are exact and symmetric points agree.
+static void circle_point(long long k,long long n,double *x,double *y) {
+    long long quarter=4*k/n,rest=4*k%n,near=2*rest>n?n-rest:rest;
+    double angle=(double)near/(double)n*(3.14159265358979323846/2);
+    double wide=cos(angle),high=2*near==n?wide:sin(angle);
+    if(near!=rest) { double swap=wide; wide=high; high=swap; }
+    if(quarter&1) { double swap=wide; wide=-high; high=swap; }
+    *x=quarter&2?-wide:wide;
+    *y=quarter&2?-high:high;
+}
+// For a power of two: Cooley and Tukey, in place.
+static void transform_halves(double *real,double *imaginary,long long n) {
+    for(long long i=1,j=0;i<n;++i) {
+        long long bit=n>>1;
+        for(;j&bit;bit>>=1) j^=bit;
+        j|=bit;
+        if(i<j) {
+            double swap=real[i]; real[i]=real[j]; real[j]=swap;
+            swap=imaginary[i]; imaginary[i]=imaginary[j]; imaginary[j]=swap;
+        }
+    }
+    double *x=zeroed((size_t)n,sizeof *x),*y=zeroed((size_t)n,sizeof *y);
+    for(long long k=0;k<n/2;++k) circle_point(k,n,x+k,y+k);
+    for(long long half=1;half<n;half*=2)
+        for(long long start=0;start<n;start+=2*half)
+            for(long long k=0;k<half;++k) {
+                long long a=start+k,b=a+half,step=k*(n/(2*half));
+                double r=real[b]*x[step]+imaginary[b]*y[step];
+                double i=imaginary[b]*x[step]-real[b]*y[step];
+                real[b]=real[a]-r; imaginary[b]=imaginary[a]-i;
+                real[a]+=r; imaginary[a]+=i;
+            }
+    discard(x);
+    discard(y);
+}
+// For any length: Bluestein, who turns it into a product of two transforms whose
+// length is a power of two.
+static void transform(double *real,double *imaginary,long long n) {
+    if(n<2) return;
+    if(!(n&(n-1))) { transform_halves(real,imaginary,n); return; }
+    long long size=1;
+    while(size<2*n-1) size*=2;
+    double *x=zeroed((size_t)n,sizeof *x),*y=zeroed((size_t)n,sizeof *y);
+    double *ar=zeroed((size_t)size,sizeof *ar),*ai=zeroed((size_t)size,sizeof *ai);
+    double *br=zeroed((size_t)size,sizeof *br),*bi=zeroed((size_t)size,sizeof *bi);
+    for(long long k=0,square=0;k<n;++k) {
+        circle_point(square,2*n,x+k,y+k); // square is k*k, around the circle
+        square=(square+2*k+1)%(2*n);
+        ar[k]=real[k]*x[k]+imaginary[k]*y[k];
+        ai[k]=imaginary[k]*x[k]-real[k]*y[k];
+        br[k]=x[k]; bi[k]=y[k];
+        if(k) { br[size-k]=x[k]; bi[size-k]=y[k]; }
+    }
+    transform_halves(ar,ai,size);
+    transform_halves(br,bi,size);
+    // Exchanging the two parts before and after makes this transform go back.
+    for(long long k=0;k<size;++k) {
+        double r=ar[k]*br[k]-ai[k]*bi[k],i=ar[k]*bi[k]+ai[k]*br[k];
+        ar[k]=i; ai[k]=r;
+    }
+    transform_halves(ar,ai,size);
+    for(long long k=0;k<n;++k) {
+        double r=ai[k]/(double)size,i=ar[k]/(double)size;
+        real[k]=r*x[k]+i*y[k];
+        imaginary[k]=i*x[k]-r*y[k];
+    }
+    discard(x); discard(y);
+    discard(ar); discard(ai);
+    discard(br); discard(bi);
+}
+// kind is that of the elements, or 0 if they are complex.
+static Value *transformed(Value *a,int kind,int back) {
+    long long n=(long long)a->fields[0];
+    double *real=zeroed((size_t)n+1,sizeof *real),*imaginary=zeroed((size_t)n+1,sizeof *imaginary);
+    for(long long i=0;i<n;++i) {
+        intptr_t item=items(a)[i];
+        if(kind) real[i]=kind==NUM_DOUBLE?double_value(item):(double)item;
+        else {
+            real[i]=double_value(((Value*)item)->fields[0]);
+            imaginary[i]=double_value(((Value*)item)->fields[1]);
+        }
+    }
+    sugya_release(a);
+    if(back) transform(imaginary,real,n);
+    else transform(real,imaginary,n);
+    double parts=back?(double)n:1;
+    Value *result=sugya_array(0,1);
+    for(long long i=0;i<n;++i) append(result,(intptr_t)complex_value(real[i]/parts,imaginary[i]/parts));
+    discard(real);
+    discard(imaginary);
+    return result;
+}
+Value *sugya_math_transform(Value *a){return transformed(a,0,0);}
+Value *sugya_math_transform_doubles(Value *a){return transformed(a,NUM_DOUBLE,0);}
+Value *sugya_math_transform_integers(Value *a){return transformed(a,NUM_INTEGER,0);}
+Value *sugya_math_transform_back(Value *a){return transformed(a,0,1);}
+
 // Input, one byte at a time. A Windows console gives Hebrew only as UTF-16, so a
 // line typed there is read as such and converted.
 static int peeked=-2; // -2 if no byte is waiting

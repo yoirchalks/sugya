@@ -196,6 +196,9 @@ there is no empty object, so `בנה` must create one:
 קשיא: בנה לא נתן ערך לכל השדות
 ```
 
+A field that may really be empty needs `דילמא` before its type, as in
+[lesson 9](09-nested.md).
+
 ## Remember
 
 - &lrm;`בנה` runs when an object is created, and its parameters replace the list of fields.

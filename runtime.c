@@ -55,72 +55,153 @@ static int parse_number(const char *s,long long *n) {
 
 
 #include <stdint.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#define BLOCK_SIZE malloc_size
+#elif defined(_WIN32)
+#include <malloc.h>
+#define BLOCK_SIZE _msize
+#else
+#include <malloc.h>
+#define BLOCK_SIZE malloc_usable_size
+#endif
+// Do not look for circles before this many bytes are held.
+#define LEAST_LIMIT ((size_t)1<<20)
 // Strings, objects and arrays start with a reference count and a field mask.
 // fields[1] keeps the layout portable to MSVC's C compiler.
 typedef struct { size_t refs,mask; intptr_t fields[1]; } Value;
 enum { VALUE_HEADER=offsetof(Value,fields) };
-static Value *alloc_value(size_t bytes,size_t mask) {
-    if(bytes>SIZE_MAX-VALUE_HEADER) abort();
-    Value *v=calloc(1,VALUE_HEADER+bytes);
-    if(!v) abort();
-    v->refs=1; v->mask=mask;
-    if(getenv("SUGYA_TRACE")) fprintf(stderr,"new %p refs=1\n",(void*)v);
-    return v;
-}
 // An array is an object of three fields: length, capacity and a separate buffer,
 // so that it can grow while references to it stay valid. These mask bits are
 // beyond the 30 fields of a class, and beyond its number, which the compiler puts
 // in the upper half of the mask to select methods.
 #define FIELDS (((size_t)1<<30)-1)
+// An object that may lead back to itself, so that counting alone may not free it.
+// The compiler decides this for each class.
+#define CYCLIC ((size_t)1<<30)
+// Used only inside collect().
+#define SUSPECT ((size_t)1<<31)
 #define ARRAY ((size_t)1<<(sizeof(size_t)*8-1))
 #define COUNTED_ITEMS (ARRAY>>1)
-static void free_items(Value *v);
-static void fail(const char *message);
-Value *sugya_copy(const char *s);
-Value *sugya_object(size_t count,size_t mask){return alloc_value(count*8,mask);}
-// Only an object field that בנה has not set yet is null.
-Value *sugya_retain(Value *v) {
-    if(!v) fail("שדה ללא ערך");
-    if(v->refs==SIZE_MAX) abort();
-    ++v->refs;
-    if(getenv("SUGYA_TRACE")) fprintf(stderr,"retain %p refs=%zu\n",(void*)v,v->refs);
-    return v;
-}
-void sugya_release(Value *v) {
-    if(!v) return;
-    --v->refs;
-    if(getenv("SUGYA_TRACE")) fprintf(stderr,"release %p refs=%zu\n",(void*)v,v->refs);
-    if(v->refs) return;
-    if(v->mask&ARRAY) { free_items(v); free(v); return; }
-    for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
-        if(bits&1) sugya_release((Value*)v->fields[i]);
-    free(v);
-}
 static void fail(const char *message) {
     utf8_console();
     fprintf(stderr,"קשיא: %s\n",message);
     exit(1);
 }
-// Check a new object after בנה, so that no other code meets a null field.
-Value *sugya_ready(Value *v) {
-    for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
+// For window.c.
+void sugya_fail(const char *message){fail(message);}
+static void trace(const char *event,Value *v) {
+    static int on=-1;
+    if(on<0) on=getenv("SUGYA_TRACE")!=NULL;
+    if(on) fprintf(stderr,"%s %p refs=%zu\n",event,(void*)v,v->refs);
+}
+
+// The size of all values and array buffers, which tells when to collect.
+static size_t held;
+static size_t size_of(void *block){return block?BLOCK_SIZE(block):0;}
+static void *zeroed(size_t count,size_t bytes) {
+    void *block=calloc(count,bytes);
+    if(!block) fail("אין די זיכרון");
+    held+=size_of(block);
+    return block;
+}
+static void discard(void *block) {
+    held-=size_of(block);
+    free(block);
+}
+// Each cyclic object has these in front of it, which join them all in a ring.
+typedef struct Links { struct Links *previous,*next; } Links;
+static Links ring={&ring,&ring};
+static Links *links(Value *v){return (Links*)v-1;}
+static Value *alloc_value(size_t bytes,size_t mask) {
+    size_t front=mask&CYCLIC?sizeof(Links):0;
+    if(bytes>SIZE_MAX-VALUE_HEADER-front) fail("אין די זיכרון");
+    Value *v=(Value*)((char*)zeroed(1,front+VALUE_HEADER+bytes)+front);
+    v->refs=1; v->mask=mask;
+    if(front) {
+        Links *l=links(v);
+        l->previous=ring.previous;
+        l->next=&ring;
+        l->previous->next=ring.previous=l;
+    }
+    trace("new",v);
+    return v;
+}
+static intptr_t *items(Value *v){return (intptr_t*)v->fields[2];}
+// Give back the memory of a value, but not the references that it holds.
+static void free_value(Value *v) {
+    if(v->mask&ARRAY) discard(items(v));
+    if(v->mask&CYCLIC) {
+        Links *l=links(v);
+        l->previous->next=l->next;
+        l->next->previous=l->previous;
+        discard(l);
+    } else discard(v);
+}
+// Visit each reference that a value holds. It may be null.
+static void each(Value *v,void (*visit)(Value*)) {
+    if(v->mask&ARRAY) {
+        if(v->mask&COUNTED_ITEMS)
+            for(intptr_t i=0;i<v->fields[0];++i) visit((Value*)items(v)[i]);
+    } else for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
+        if(bits&1) visit((Value*)v->fields[i]);
+}
+// Only an object field that בנה has not set yet is null, unless it is a דילמא.
+Value *sugya_retain(Value *v) {
+    if(!v) fail("שדה ללא ערך");
+    if(v->refs==SIZE_MAX) abort();
+    ++v->refs;
+    trace("retain",v);
+    return v;
+}
+Value *sugya_retain_maybe(Value *v){return v?sugya_retain(v):v;}
+// Values without references that still hold some. They wait in a list, linked by
+// their count, since a long chain of objects would be too deep for recursion.
+static Value *dead;
+static void drop(Value *v) {
+    if(!v) return;
+    --v->refs;
+    trace("release",v);
+    if(v->refs) return;
+    v->refs=(size_t)dead;
+    dead=v;
+}
+void sugya_release(Value *v) {
+    drop(v);
+    while(dead) {
+        v=dead;
+        dead=(Value*)v->refs;
+        each(v,drop);
+        free_value(v);
+    }
+}
+// Check a new object after בנה, so that no other code meets a null field. The bits
+// of required are the fields that must hold an object.
+Value *sugya_ready(Value *v,long long required) {
+    for(size_t bits=(size_t)required,i=0;bits;bits>>=1,++i)
         if((bits&1) && !v->fields[i]) fail("בנה לא נתן ערך לכל השדות");
     return v;
 }
-// For window.c.
-void sugya_fail(const char *message){fail(message);}
-static intptr_t *items(Value *v){return (intptr_t*)v->fields[2];}
-static void free_items(Value *v) {
-    if(v->mask&COUNTED_ITEMS)
-        for(intptr_t i=0;i<v->fields[0];++i) sugya_release((Value*)items(v)[i]);
-    free(items(v));
+// Check a דילמא before it is used as an object.
+Value *sugya_present(Value *v) {
+    if(!v) fail("אין כאן עצם, אלא ליכא");
+    return v;
+}
+// Whether two references are to one object, or both to none.
+long long sugya_same(Value *a,Value *b) {
+    long long same=a==b;
+    sugya_release(a);
+    sugya_release(b);
+    return same;
 }
 static void append(Value *a,intptr_t item) {
     if(a->fields[0]==a->fields[1]) {
         size_t capacity=a->fields[1]?(size_t)a->fields[1]*2:4;
         if(capacity>SIZE_MAX/2/sizeof(intptr_t)) fail("אין די זיכרון");
+        held-=size_of(items(a));
         intptr_t *grown=realloc(items(a),capacity*sizeof *grown);
         if(!grown) fail("אין די זיכרון");
+        held+=size_of(grown);
         a->fields[1]=(intptr_t)capacity;
         a->fields[2]=(intptr_t)grown;
     }
@@ -134,13 +215,13 @@ static intptr_t *item_at(Value *a,long long i) {
     }
     return items(a)+i;
 }
+Value *sugya_copy(const char *s);
 Value *sugya_array(long long count,long long counted) {
     if(count<0) fail("אורך סדרא שלילי");
     if((unsigned long long)count>SIZE_MAX/2/sizeof(intptr_t)) fail("אין די זיכרון");
     Value *a=alloc_value(3*sizeof(intptr_t),ARRAY|(counted?COUNTED_ITEMS:0));
     if(!count) return a;
-    intptr_t *buffer=calloc((size_t)count,sizeof *buffer);
-    if(!buffer) fail("אין די זיכרון");
+    intptr_t *buffer=zeroed((size_t)count,sizeof *buffer);
     a->fields[0]=a->fields[1]=(intptr_t)count;
     a->fields[2]=(intptr_t)buffer;
     if(counted) {
@@ -154,6 +235,86 @@ Value *sugya_array(long long count,long long counted) {
 // These two build a literal. Only the element is consumed.
 Value *sugya_extend(Value *a,intptr_t item){append(a,item);return a;}
 Value *sugya_array_of(intptr_t item,long long counted){return sugya_extend(sugya_array(0,counted),item);}
+
+// Reference counting never frees objects that refer to each other in a circle.
+// This finds them by trial deletion, after Lins, and Bacon and Rajan.
+//
+// First every reference from one of these values to another is subtracted. What is
+// left in refs comes from outside: from variables, and from code that is running.
+// A value with such references is in use, and so is everything that it leads to,
+// so these get theirs back. The others are referred to only by each other.
+static Value *found, *used; // plain arrays of values
+// A value that leads nowhere cannot be part of a circle, and is only counted.
+static int leaf(Value *v){return !(v->mask&(v->mask&ARRAY?COUNTED_ITEMS:FIELDS));}
+static void suspect(Value *v) {
+    v->mask|=SUSPECT;
+    append(found,(intptr_t)v);
+}
+static void subtract(Value *v) {
+    if(!v || leaf(v)) return;
+    --v->refs;
+    if(!(v->mask&SUSPECT)) suspect(v);
+}
+static void clear(Value *v) {
+    v->mask&=~SUSPECT;
+    append(used,(intptr_t)v);
+}
+static void restore(Value *v) {
+    if(!v || leaf(v)) return;
+    ++v->refs;
+    if(v->mask&SUSPECT) clear(v);
+}
+static void release_leaf(Value *v){if(v && leaf(v)) sugya_release(v);}
+static size_t limit; // how much may be held before the next collection
+static void collect(void) {
+    static int busy; // memory may run out here, and then exit() comes back
+    if(busy) return;
+    busy=1;
+    found=sugya_array(0,0);
+    used=sugya_array(0,0);
+    for(Links *l=ring.next;l!=&ring;l=l->next) suspect((Value*)(l+1));
+    // This also goes through what is added on the way, such as arrays.
+    for(intptr_t i=0;i<found->fields[0];++i) each((Value*)items(found)[i],subtract);
+    for(intptr_t i=0;i<found->fields[0];++i) {
+        Value *v=(Value*)items(found)[i];
+        if(v->refs && v->mask&SUSPECT) clear(v);
+        while(used->fields[0]) each((Value*)items(used)[--used->fields[0]],restore);
+    }
+    // Their references to each other and to values in use are already subtracted.
+    // Free nothing until all are done, since they are still read here.
+    for(intptr_t i=0;i<found->fields[0];++i) {
+        Value *v=(Value*)items(found)[i];
+        if(v->mask&SUSPECT) each(v,release_leaf);
+        else items(found)[i]=0;
+    }
+    for(intptr_t i=0;i<found->fields[0];++i) {
+        Value *v=(Value*)items(found)[i];
+        if(!v) continue;
+        trace("release",v);
+        free_value(v);
+    }
+    sugya_release(found);
+    sugya_release(used);
+    // Waiting until the size doubles keeps the total time in proportion to the
+    // memory that the program asks for.
+    static int always=-1;
+    if(always<0) always=getenv("SUGYA_COLLECT")!=NULL;
+    limit=always?0:held>LEAST_LIMIT/2?held*2:LEAST_LIMIT;
+    busy=0;
+}
+// The only place that collects. Runtime functions may hold values in a state that
+// collect() could not read, but none of them is running when a program calls this.
+Value *sugya_object(size_t count,size_t mask) {
+    if(mask&CYCLIC) {
+        static int first=1;
+        // Show in a trace what is never freed, and not only what is freed late.
+        if(first && getenv("SUGYA_TRACE")) atexit(collect);
+        first=0;
+        if(held>limit) collect();
+    }
+    return alloc_value(count*8,mask);
+}
+
 // The functions below consume the array or object, and any value given.
 // A returned element is owned by the caller.
 long long sugya_length(Value *a) {
@@ -170,7 +331,7 @@ intptr_t sugya_pop(Value *a) {
 }
 intptr_t sugya_get(Value *a,long long i) {
     intptr_t item=*item_at(a,i);
-    if(a->mask&COUNTED_ITEMS) sugya_retain((Value*)item);
+    if(a->mask&COUNTED_ITEMS) sugya_retain_maybe((Value*)item);
     sugya_release(a);
     return item;
 }
@@ -392,7 +553,7 @@ long long sugya_map_contains(Value *m,intptr_t key) {
 static intptr_t take_value(Value *m,intptr_t key,intptr_t place) {
     Value *values=part(m,MAP_VALUES);
     intptr_t value=items(values)[place-1];
-    if(values->mask&COUNTED_ITEMS) sugya_retain((Value*)value);
+    if(values->mask&COUNTED_ITEMS) sugya_retain_maybe((Value*)value);
     release_key(m,key);
     sugya_release(m);
     return value;

@@ -168,7 +168,8 @@ Declare a variable with `יהא` and assign it with `ליהוי`:
 &lrm;`גיל אוסיף 1` and `גיל בציר 1` on their own are short for this kind of change.
 
 Variables keep their inferred type. A variable cannot later change between
-integer and text.
+integer and text. The type can also be written before the name, as in
+`יהא מנינא גיל ליהוי 35`.
 
 ### Constants
 
@@ -666,9 +667,9 @@ need not match the field list:
 When `בנה` is absent, the positional constructor generated from the fields is
 used as before.
 
-Until `בנה` sets them, number fields are zero, and text and array fields are
-empty. It must set every field that holds an object, or the program stops with an
-error.
+Until `בנה` sets them, number fields are zero, text and array fields are empty, and
+[`דילמא`](#empty-references-and-circles) fields are `ליכא`. It must set every other
+field that holds an object, or the program stops with an error.
 
 &lrm;`דידי` refers to the current instance.
 
@@ -682,7 +683,8 @@ Object assignment creates a shared reference:
 &lrm;`א` and `ב` refer to the same object. Changing one changes the other.
 
 The runtime automatically reference-counts strings, objects and arrays. A shared
-object is freed only after the last reference is released.
+object is freed only after the last reference is released. Objects that refer to
+each other in a circle are found and freed as well.
 
 See [examples/people.sugya](examples/people.sugya) and
 [examples/alias.sugya](examples/alias.sugya).
@@ -736,9 +738,8 @@ with `בנה` needs its own, which normally starts by calling the parent's:
 }
 ```
 
-&lrm;`אב.בנה` works even if the parent has only the generated constructor. A class
-cannot be extended so that an object could contain itself, and the shapes of
-`כוותא` cannot be extended.
+&lrm;`אב.בנה` works even if the parent has only the generated constructor. The
+shapes of `כוותא` cannot be extended.
 
 &lrm;`תולדת` and `אב` are reserved words.
 
@@ -875,7 +876,8 @@ can be any type:
 
 - &lrm;`מ[מפתח]` reads a value, and stops the program with an error if there is none.
 - &lrm;`מ[מפתח] ליהוי ערך` adds a key or replaces its value.
-- &lrm;`מ.מצא(מפתח, אחר)` returns the value, or `אחר` if there is none.
+- &lrm;`מ.מצא(מפתח, אחר)` returns the value, or `אחר` if there is none. If the values
+  are objects, `אחר` may be `ליכא`.
 - &lrm;`מ.מכיל(מפתח)` tells whether the key is there.
 - &lrm;`מ.מחק(מפתח)` removes the key, and returns whether it was there.
 - &lrm;`מ.מנין()` returns the number of keys.
@@ -886,6 +888,53 @@ keys that exist when the loop starts. A map is a shared reference, like an array
 `מחק` takes longer in a larger map. `מילון` is a reserved word.
 
 See [examples/maps.sugya](examples/maps.sugya).
+
+### Empty references and circles
+
+A variable or field with the type of a class always holds an object. With `דילמא`
+("perhaps") before the class it may also hold `ליכא` ("there is not"), which is no
+object:
+
+```text
+מינא אדם(מילתא שם, דילמא אדם חבר) {
+}
+
+יהא א ליהוי אדם("אביי", ליכא)
+יהא ב ליהוי אדם("רבא", א)
+א.חבר ליהוי ב
+
+אי א.חבר שאני ליכא {
+    תא שמע(א.חבר.שם)
+}
+```
+
+&lrm;`דילמא` works before a class or an interface, in fields, parameters, results, arrays
+and maps. A `דילמא אדם` can be used wherever an `אדם` is required, but if it is
+`ליכא` at that moment, the program stops with an error. Compare it with `ליכא` first.
+
+&lrm;`ליכא` alone does not say which class is meant, so write the type of such a variable
+before its name:
+
+```text
+יהא דילמא אדם נבחר ליהוי ליכא
+נבחר ליהוי א
+```
+
+A field may name its own class, or one declared later. An object must be possible to
+create, so a class cannot require another object of itself: use `דילמא`, an array or
+a map, or let `בנה` set the field to `דידי`.
+
+&lrm;`שוי` and `שאני` between two objects tell whether they are the same object, and not
+whether their fields are equal.
+
+Objects that refer to each other are freed once nothing else refers to them. The
+program looks for them when it creates objects and the memory in use has doubled
+since the last time, so this may happen later than for other objects. Classes that
+cannot form a circle are never searched.
+
+&lrm;`דילמא` and `ליכא` are reserved words.
+
+See [examples/circles.sugya](examples/circles.sugya).
 
 ### Current object limitations
 
@@ -902,11 +951,11 @@ The current implementation supports:
 - automatic reference counting
 - object fields and object arguments/returns with typed signatures
 - arrays and maps of any type
+- empty references, and objects that refer to each other
 
 The current implementation does not yet support:
 
 - more than one parent class
-- classes whose objects could contain themselves
 
 ### Programs of several files
 

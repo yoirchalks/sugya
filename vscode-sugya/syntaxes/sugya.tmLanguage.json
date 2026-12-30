@@ -159,7 +159,7 @@
       "patterns": [
         {
           "name": "storage.type.sugya",
-          "match": "(?<![\\p{L}\\p{N}_])(מילתא|מנינא|סדרא|מילון)(?![\\p{L}\\p{N}_])"
+          "match": "(?<![\\p{L}\\p{N}_])(מילתא|מנינא|סדרא|מילון|דילמא)(?![\\p{L}\\p{N}_])"
         }
       ]
     },
@@ -168,6 +168,10 @@
         {
           "name": "constant.language.boolean.sugya",
           "match": "(?<![\\p{L}\\p{N}_])(אין|לאו)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "constant.language.null.sugya",
+          "match": "(?<![\\p{L}\\p{N}_])ליכא(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "constant.language.number-word.sugya",

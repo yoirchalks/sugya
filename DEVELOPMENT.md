@@ -44,7 +44,9 @@ behavior is explicitly described elsewhere in this guide.
 | Instance methods | ✅ | Methods receive `דידי` as a borrowed object reference. |
 | Shared object references | ✅ | Assigning an object variable aliases the same mutable object. |
 | Automatic reference counting | ✅ | Strings and objects use the runtime `Value` reference count. |
-| Objects inside objects | ✅ | Fields may hold objects of classes declared earlier. |
+| Freeing circles of objects | ✅ | `collect()` finds what reference counting misses. |
+| Objects inside objects | ✅ | Fields may hold objects of any class, also one declared later. |
+| Empty references | ✅ | `דילמא` before a class allows `ליכא`. |
 | Inheritance | ✅ | `תולדת` names one parent; `אב` calls its version of a method. |
 | Polymorphism | ✅ | An overridden method is chosen by the class of the object. |
 | Private and public members | ✅ | `צניעא` limits a field or method to the class that declares it. |
@@ -382,10 +384,24 @@ The compiler rejects object-to-integer or integer-to-object conversions.
 The `classes` map stores field names and field types. Field addresses are
 computed at compile time from the field order.
 
-Fields may only refer to classes declared earlier. This keeps the object graph
-acyclic, so reference counting cannot leak. Allowing self-referential classes
-requires both a null value and a plan for cycles. The element class of an array
-field follows the same rule.
+Fields may refer to any class, so their types are checked after the first pass.
+`checkCreation()` rejects a class of which no first object could be created.
+
+### Empty references
+
+&lrm;`דילמא` followed by a class or an interface is a type of its own, whose values are
+objects or null. `ליכא` has the type `nothing`, which fits every such type.
+
+A null reference must never reach code that expects an object. `accept()` allows a
+`דילמא` where its class is required, and emits `sugya_present`, which stops the
+program if it is null. `primary()` does the same before a field or a method. Use
+`accept()` and not `fits()` for the value of an expression.
+
+A plain assignment to a field walks its path in generated code, without checks. If
+anything on the path is a `דילמא`, `statement()` uses `assignThroughIndex()`.
+
+`sugya_retain` rejects null, which reveals a field that `בנה` has not set yet. For a
+`דילמא`, use `sugya_retain_maybe`.
 
 ### Arrays
 
@@ -403,8 +419,7 @@ The type of a map is `מילון`, the type of its keys and that of its values, 
 spaces. In the runtime it is an object of three arrays, so releasing it needs no
 code of its own. `sugya_map_` functions consume the map and any key or value.
 
-`innermost()` finds the class inside nested arrays and maps. The checks against
-objects that contain themselves use it.
+`innermost()` finds the class inside nested arrays and maps.
 
 ### Functions
 
@@ -436,7 +451,7 @@ variables of a block, and `leaveScope()` releases and forgets them at its end.
 `הדר` releases exactly those, and `פוק` and `זיל` release those of the blocks they
 leave. Every variable has a stack slot of its own, counted by `variables`.
 
-`כל נ` is compiled by `countedLoop()`. The limit, the array and the position are
+&lrm;`כל נ` is compiled by `countedLoop()`. The limit, the array and the position are
 hidden variables in `Block::held`, which are released once, after the loop.
 
 ## 7. Memory and ownership rules
@@ -468,7 +483,9 @@ other marks counted elements. The fields of an array are its length, its capacit
 and a pointer to a separate buffer, which can move when the array grows. Generated
 code never reads them.
 
-Bits 32 to 61 hold the class number of an object, which selects its methods.
+Bit 30 marks an object that can be part of a circle, and bit 31 is used only during
+a collection. Bits 32 to 61 hold the class number of an object, which selects its
+methods.
 
 If a new reference-bearing field type is added, update:
 
@@ -500,6 +517,37 @@ new and old values are the same object.
 - A receiver held in a variable is borrowed directly. Any other receiver is
   retained for the call, because the call may replace the field holding it.
 
+### Circles
+
+Objects that refer to each other keep their counts above zero. `collect()` in
+`runtime.c` finds them by trial deletion:
+
+1. It subtracts every reference that one object holds to another. What remains in a
+   count comes from variables and running code.
+2. Whatever still has a count is in use, and so is everything that it leads to.
+   These get their references back.
+3. The rest is freed.
+
+Three rules keep this correct:
+
+- Every reference must be counted, or borrowed from one that is. A reference that is
+  held without either would let `collect()` free an object in use.
+- Only `sugya_object()` collects, before it allocates. Generated code calls it
+  directly, so no runtime function is then in the middle of a change.
+- `reaches()` decides which classes are `cyclic`. Only their objects get bit 30, and
+  two links in front of the value that join them in a ring. Every circle includes
+  such an object, since arrays and maps cannot contain themselves without one.
+
+It runs when `held`, the size of all values, has doubled since the last time, and
+not below 1 MB. This keeps the total time in proportion to the memory requested.
+
+A chain of objects can be long, so neither `sugya_release()` nor `collect()` may use
+recursion.
+
+Set `SUGYA_COLLECT=1` to collect before every new object that can be part of a
+circle. This makes a missing count show up at once. The tests in `circles()` run
+each program both ways.
+
 ### Cleanup
 
 `cleanup()` releases local managed values at function exit.
@@ -523,6 +571,9 @@ Set `SUGYA_TRACE=1` to verify:
 - retains
 - releases
 - final frees
+
+With tracing on, a last collection runs when the program ends, so a value that is
+still not freed is a leak.
 
 The trace output is useful for finding:
 
@@ -752,33 +803,19 @@ all functions. It compares the class number and jumps, leaving the arguments alo
 The methods of an interface are entries in `functions` marked `abstract`, which have
 no body. A call through an interface always uses a dispatcher.
 
-`checkClasses()` rejects a class whose objects could contain themselves, including
-through a subclass stored in a field, since reference counting would never free
-them.
-
-Potential future features include:
-
-- nested arrays or other collections
-- object equality
-
-These features require a deliberate ownership and layout design. Do not add
-them by changing only `statement()` or only `runtime.c`.
+&lrm;`שוי` between two objects calls `sugya_same`, which compares the references and not
+the fields.
 
 ## 12. Known limitations
 
 The current implementation intentionally does not support:
 
-- self-referential classes
 - more than one parent class
-- nested arrays or collections other than arrays
-- importing other source files
 - a separate intermediate representation
 - general optimization or register allocation
 - thread-safe reference counting
-- declarations inside blocks
 - more than one window, or redrawing while the user drags its edge on macOS and Windows
 - composed input in windows, such as dead keys on macOS
-- a garbage collector
 
 The current implementation also has constraints that should be considered
 before broad refactoring:

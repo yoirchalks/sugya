@@ -1,6 +1,6 @@
 // The רשתא module: text over HTTP and HTTPS, with libcurl. Only programs that use
 // it are linked with this file.
-#include <curl/curl.h>
+#include "network.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +13,6 @@ extern void sugya_fail(const char *message);
 static const char *text_of(Value *v) { return (const char*)v->fields; }
 
 enum { LARGEST=64<<20, CONNECT_SECONDS=15, SILENT_SECONDS=30 };
-typedef struct { char *bytes; size_t length; const char *problem; } Answer;
 
 static size_t receive(char *bytes,size_t one,size_t count,void *target) {
     Answer *a=target;
@@ -32,16 +31,14 @@ static size_t ignore(char *bytes,size_t one,size_t count,void *target) {
     (void)bytes; (void)target;
     return one*count;
 }
-// Send a request, a POST if there is a body. Returns the reason if it fails, in a
-// buffer that the next request uses again.
-static const char *request(const char *url,const char *body,int only_ask,Answer *answer) {
-    static char reason[CURL_ERROR_SIZE+32];
+void sugya_net_prepare(Request *r,const char *url,const char *body,int only_ask) {
     static int ready;
     if(!ready && curl_global_init(CURL_GLOBAL_DEFAULT)) sugya_fail("אין גישה לרשת");
     ready=1;
+    memset(r,0,sizeof *r);
     CURL *c=curl_easy_init();
     if(!c) sugya_fail("אין גישה לרשת");
-    reason[0]=0;
+    r->curl=c;
     // Without this limit, an address could also name a file on this computer. What
     // started safely must not be redirected to an open connection.
     int safe=!curl_strnequal(url,"http:",5);
@@ -56,7 +53,7 @@ static const char *request(const char *url,const char *body,int only_ask,Answer 
 #endif
     if(limited) sugya_fail("אין גישה לרשת");
     curl_easy_setopt(c,CURLOPT_URL,url);
-    curl_easy_setopt(c,CURLOPT_ERRORBUFFER,reason);
+    curl_easy_setopt(c,CURLOPT_ERRORBUFFER,r->reason);
     curl_easy_setopt(c,CURLOPT_USERAGENT,"sugya");
     curl_easy_setopt(c,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(c,CURLOPT_ACCEPT_ENCODING,"");
@@ -67,38 +64,43 @@ static const char *request(const char *url,const char *body,int only_ask,Answer 
     curl_easy_setopt(c,CURLOPT_LOW_SPEED_LIMIT,1L);
     curl_easy_setopt(c,CURLOPT_LOW_SPEED_TIME,(long)SILENT_SECONDS);
     curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,only_ask?ignore:receive);
-    curl_easy_setopt(c,CURLOPT_WRITEDATA,answer);
+    curl_easy_setopt(c,CURLOPT_WRITEDATA,&r->answer);
     if(only_ask) curl_easy_setopt(c,CURLOPT_NOBODY,1L);
-    struct curl_slist *headers=NULL;
     if(body) {
-        headers=curl_slist_append(NULL,"Content-Type: text/plain; charset=utf-8");
-        curl_easy_setopt(c,CURLOPT_HTTPHEADER,headers);
+        r->headers=curl_slist_append(NULL,"Content-Type: text/plain; charset=utf-8");
+        curl_easy_setopt(c,CURLOPT_HTTPHEADER,r->headers);
         curl_easy_setopt(c,CURLOPT_POSTFIELDSIZE_LARGE,(curl_off_t)strlen(body));
         curl_easy_setopt(c,CURLOPT_POSTFIELDS,body);
     }
-    CURLcode result=curl_easy_perform(c);
+}
+const char *sugya_net_end(Request *r,CURLcode result) {
     long status=0;
-    curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(c);
-    if(answer->problem) return answer->problem;
-    if(result) return reason[0]?reason:curl_easy_strerror(result);
+    curl_easy_getinfo(r->curl,CURLINFO_RESPONSE_CODE,&status);
+    curl_slist_free_all(r->headers);
+    curl_easy_cleanup(r->curl);
+    if(r->answer.problem) return r->answer.problem;
+    if(result) return r->reason[0]?r->reason:curl_easy_strerror(result);
     if(status<200 || status>299) {
-        snprintf(reason,sizeof reason,"HTTP %ld",status);
-        return reason;
+        snprintf(r->reason,sizeof r->reason,"HTTP %ld",status);
+        return r->reason;
     }
     return NULL;
 }
-static Value *fetch(Value *url,Value *body) {
-    Answer answer={0};
+void sugya_net_failed(const char *url,const char *problem) {
+    fprintf(stderr,"קשיא: אין תשובה מן %s (%s)\n",url,problem);
+    exit(1);
+}
+static const char *request(Request *r,const char *url,const char *body,int only_ask) {
     fflush(stdout);
-    const char *problem=request(text_of(url),body?text_of(body):NULL,0,&answer);
-    if(problem) {
-        fprintf(stderr,"קשיא: אין תשובה מן %s (%s)\n",text_of(url),problem);
-        exit(1);
-    }
-    Value *result=sugya_copy(answer.bytes?answer.bytes:"");
-    free(answer.bytes);
+    sugya_net_prepare(r,url,body,only_ask);
+    return sugya_net_end(r,curl_easy_perform(r->curl));
+}
+static Value *fetch(Value *url,Value *body) {
+    Request r;
+    const char *problem=request(&r,text_of(url),body?text_of(body):NULL,0);
+    if(problem) sugya_net_failed(text_of(url),problem);
+    Value *result=sugya_copy(r.answer.bytes?r.answer.bytes:"");
+    free(r.answer.bytes);
     sugya_release(url);
     if(body) sugya_release(body);
     return result;
@@ -108,9 +110,8 @@ Value *sugya_net_post(Value *url,Value *body) { return fetch(url,body); }
 // Whether there is something at the address. A program can ask this first, since a
 // failure of the others ends it.
 long long sugya_net_exists(Value *url) {
-    Answer answer={0};
-    fflush(stdout);
-    int found=!request(text_of(url),NULL,1,&answer);
+    Request r;
+    int found=!request(&r,text_of(url),NULL,1);
     sugya_release(url);
     return found;
 }

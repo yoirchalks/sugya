@@ -31,6 +31,13 @@ extern Value *sugya_array(long long count,long long counted);
 extern Value *sugya_object(size_t count,size_t mask);
 extern Value *sugya_retain(Value *v);
 extern Value *sugya_extend(Value *a,intptr_t item);
+// Only a program with async functions is linked with a window.c built this way. See
+// async.c.
+#ifdef SUGYA_ASYNC
+extern double sugya_task_left(void);
+extern void sugya_task_run(void);
+extern void sugya_task_pause(double seconds);
+#endif
 static const char *text_of(Value *v) { return (const char*)v->fields; }
 static intptr_t item_of(Value *a,long long i) { return ((intptr_t*)a->fields[2])[i]; }
 
@@ -277,7 +284,13 @@ static int scripted_input(void) {
         else if((value=after(command,"let "))) e.type=EVENT_KEY_UP, e.key=parse_key(value,&e.mods), kept[e.key]=0;
         else if(!strcmp(command,"delete")) e.type=EVENT_KEY, e.key=KEY_BACKSPACE;
         else if(sscanf(command,"scroll %lf",&y)==1) e.type=EVENT_WHEEL, e.y=y;
-        else if(sscanf(command,"wait %lf",&x)==1) { script_time+=x/1000; return 1; }
+        else if(sscanf(command,"wait %lf",&x)==1) {
+            script_time+=x/1000;
+#ifdef SUGYA_ASYNC
+            sugya_task_pause(x/1000);
+#endif
+            return 1;
+        }
         else if(sscanf(command,"resize %lf %lf",&x,&y)==2) e.type=EVENT_RESIZE, e.x=x, e.y=y;
         else if(sscanf(command,"click %lf %lf",&x,&y)==2) e.type=EVENT_DOWN, e.x=x, e.y=y, release=1;
         else if(sscanf(command,"press %lf %lf",&x,&y)==2) e.type=EVENT_DOWN, e.x=x, e.y=y;
@@ -721,8 +734,20 @@ long long sugya_window_open(Value *title,long long w,long long h) {
     return 0;
 }
 
+// Wait for input, at most this long, or forever if negative. Returns 0 at once if a
+// task can go on, and may also return early when requests of the program need care.
+static int wait_input(double wait) {
+#ifdef SUGYA_ASYNC
+    double left=sugya_task_left();
+    if(!left) return 0;
+    if(wait<0 || (left>0 && left<wait)) wait=left;
+#endif
+    ui_wait(wait);
+    return 1;
+}
 // Show the finished frame, wait for input and begin the next frame. Returns 0
-// once the window is closed.
+// once the window is closed. Tasks go on at the beginning of a frame, so they can
+// draw, and the program draws after them.
 long long sugya_window_active(void) {
     static int ended;
     need_window();
@@ -752,11 +777,11 @@ long long sugya_window_active(void) {
         else if(rate) {
             double next=last_frame+1/rate,left;
             ui_wait(0);
-            while((left=next-seconds())>0) ui_wait(left);
+            while((left=next-seconds())>0) if(!wait_input(left)) ui_wait(left);
             last_frame=at_least(next,seconds()-1/rate);
             apply_queue();
         } else {
-            while(!queue_count) ui_wait(-1);
+            while(!queue_count && wait_input(-1));
             apply_queue();
         }
     }
@@ -768,6 +793,9 @@ long long sugya_window_active(void) {
         return 0;
     }
     begin_frame();
+#ifdef SUGYA_ASYNC
+    sugya_task_run();
+#endif
     return 1;
 }
 long long sugya_window_close(void) { need_window(); closed=1; settle=0; return 0; }

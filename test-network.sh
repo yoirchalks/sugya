@@ -8,7 +8,8 @@ trap '[ -z "$server" ] || { kill "$server"; wait "$server"; } 2>/dev/null || tru
 cd "$d"
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 cat > server.py <<'END'
-import http.server
+import http.server, threading
+together = threading.Barrier(3, timeout=20)
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body=b'', **headers):
         self.send_response(status)
@@ -28,6 +29,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == '/moved': self.answer(302, Location='/text')
         elif path == '/around': self.answer(302, Location='/around')
         elif path == '/file': self.answer(302, Location='file:///etc/hosts')
+        elif path == '/together':
+            # Answers only once three requests have arrived.
+            try:
+                together.wait()
+                self.answer(200, b'together')
+            except threading.BrokenBarrierError: self.answer(500)
         elif path == '/agent': self.answer(200, self.headers['User-Agent'].encode())
         else: self.answer(404)
     do_HEAD = do_GET
@@ -80,6 +87,7 @@ rejects() {
     ./net "$@" > out 2> err || status=$?
     [ $status = 1 ] && [ ! -s out ] && grep -q "$pattern" err || { echo "Failed: $*: status $status" >&2; cat err >&2; exit 1; }
 }
+answers() {
 same 'שלום
 עולם' get "$url/text"
 same 'שלום
@@ -103,4 +111,40 @@ rejects 'אין תשובה' get "$url/file"
 rejects 'אין תשובה' get file:///etc/hosts
 rejects 'אין תשובה' get /etc/hosts
 same 0 exists file:///etc/hosts
+}
+answers
+# The same with המתן, which uses other functions of libcurl.
+sed 's/רשתא\.[^(]*(א\[1\][^)]*)/(המתן &)/' net.sugya > waiting.sugya
+[ "$(grep -c 'המתן רשתא' waiting.sugya)" = 4 ]
+"$home/sugya" build waiting.sugya ${OPT:-} -f -o net > /dev/null
+answers
+# Several requests at once, while another task goes on.
+cat > together.sugya <<'END'
+אייתי עלמא
+אייתי רשתא
+אדהכי מהלך מילתא הבא(מילתא כתובת)
+    הדר המתן רשתא.קרא(כתובת)
+הדרן
+אדהכי מהלך ספור()
+    כל א מן 0 עד 3
+        תא שמע(א)
+        המתן הבטחה.השהה(1)
+    הדרן
+הדרן
+יהא כתובת = עלמא.ארגומנטים()[0]
+יהא דפים = [הבא(כתובת), הבא(כתובת), הבא(כתובת)]
+המתן ספור()
+כל דף בגו המתן הבטחה.כולם(דפים)
+    תא שמע(דף)
+הדרן
+END
+"$home/sugya" build together.sugya ${OPT:-} -f -o net > /dev/null
+same '0
+1
+2
+together
+together
+together' "$url/together"
+SUGYA_TRACE=1 ./net "$url/together" 2> trace > /dev/null
+[ "$(grep -c '^new' trace)" = "$(grep -c '^release.* refs=0$' trace)" ] || { echo "Leaked" >&2; exit 1; }
 echo "Passed network ${OPT:-default}"

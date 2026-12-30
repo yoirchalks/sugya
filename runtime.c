@@ -330,9 +330,15 @@ intptr_t sugya_pop(Value *a) {
     sugya_release(a);
     return item;
 }
-intptr_t sugya_get(Value *a,long long i) {
+// These two only borrow the array, which a variable holds.
+long long sugya_count(Value *a){return a->fields[0];}
+intptr_t sugya_item(Value *a,long long i) {
     intptr_t item=*item_at(a,i);
     if(a->mask&COUNTED_ITEMS) sugya_retain_maybe((Value*)item);
+    return item;
+}
+intptr_t sugya_get(Value *a,long long i) {
+    intptr_t item=sugya_item(a,i);
     sugya_release(a);
     return item;
 }
@@ -355,17 +361,37 @@ Value *sugya_copy(const char *s) {
     memcpy(data(v),s,n);
     return v;
 }
+// A long text that is joined to keeps its length in the class number of its mask,
+// which text does not use, as one more than it is. Zero means that it is not known.
+#define LENGTH_SHIFT 32
+#define LENGTH_LIMIT (((size_t)1<<30)-2)
+static size_t length_of(Value *v) {
+    size_t known=v->mask>>LENGTH_SHIFT;
+    return known?known-1:strlen(data(v));
+}
+static void set_length(Value *v,size_t n){v->mask=n<LENGTH_LIMIT?(n+1)<<LENGTH_SHIFT:0;}
 Value *sugya_join(intptr_t a,intptr_t b,int flags) {
     char l[32],r[32];
     if(!(flags&1)) snprintf(l,sizeof l,"%lld",(long long)a);
     if(!(flags&2)) snprintf(r,sizeof r,"%lld",(long long)b);
     char *x=flags&1?data((Value*)a):l,*y=flags&2?data((Value*)b):r;
-    size_t m=strlen(x),n=strlen(y);
-    if(m>=SIZE_MAX-n) abort();
-    Value *v=alloc_value(m+n+1,0);
-    memcpy(data(v),x,m);
-    memcpy(data(v)+m,y,n+1);
-    if(flags&1) sugya_release((Value*)a);
+    size_t m=flags&1?length_of((Value*)a):strlen(x),n=flags&2?length_of((Value*)b):strlen(y);
+    if(m>=SIZE_MAX/4 || n>=SIZE_MAX/4) fail("אין די זיכרון");
+    // Nobody else can see a text whose only reference is given here, so it can grow
+    // in place. Once it is long it gets room to spare, so that adding to it again
+    // and again takes time in proportion to what is added.
+    int alone=flags&1 && ((Value*)a)->refs==1;
+    Value *v;
+    if(alone && size_of((Value*)a)>=VALUE_HEADER+m+n+1) {
+        v=(Value*)a;
+        memcpy(data(v)+m,y,n+1);
+    } else {
+        v=alloc_value(alone && m>=64?2*(m+n)+1:m+n+1,0);
+        memcpy(data(v),x,m);
+        memcpy(data(v)+m,y,n+1);
+        if(flags&1) sugya_release((Value*)a);
+    }
+    set_length(v,m+n);
     if(flags&2) sugya_release((Value*)b);
     return v;
 }

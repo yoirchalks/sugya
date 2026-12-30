@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <vector>
+#include <algorithm>
 #include <cctype>
 #include <stdexcept>
 #include <cstring>
@@ -505,6 +506,8 @@ struct WindowsX86: X86 {
             "EXTERN sugya_pop:PROC\n"
             "EXTERN sugya_length:PROC\n"
             "EXTERN sugya_get:PROC\n"
+            "EXTERN sugya_item:PROC\n"
+            "EXTERN sugya_count:PROC\n"
             "EXTERN sugya_set:PROC\n"
             "EXTERN sugya_set_field:PROC\n"
             "EXTERN sugya_text_compare:PROC\n"
@@ -1905,10 +1908,8 @@ struct Compiler {
         if(range) target.load(slot(limit));
         else {
             // The length may change during the loop.
-            target.load(slot(list));
-            retain();
-            target.resultArgument();
-            target.runtime("sugya_length");
+            target.variableArgument(slot(list));
+            target.runtime("sugya_count");
         }
         target.popOperands();
         target.compare("<");
@@ -1916,11 +1917,10 @@ struct Compiler {
         blocks.push_back(block);
         if(!range) {
             target.load(slot(list));
-            retain();
             target.push();
             target.load(slot(counter));
             target.joinArguments(0);
-            target.runtime("sugya_get");
+            target.runtime("sugya_item");
             declareVariable(name,element(type));
         }
     }
@@ -1933,6 +1933,9 @@ struct Compiler {
     const string untyped="ליכא לבדו אינו קובע סוג. יש לכתוב אותו, כגון: יהא דילמא אדם א ליהוי ליכא";
     // Whether the last primary ended in a call and so may stand as a statement.
     bool called=false;
+    // Whether the next variable is replaced by the statement, and not used again before
+    // that. Then sugya_join gets its only reference, and can add to the text in place.
+    bool moving=false;
     // Whether any link of the last chain was a call.
     bool calledInChain=false;
     // Where to stop a chain early, for the container of an assigned element.
@@ -2020,6 +2023,15 @@ struct Compiler {
                 target.load(slot(t));
                 type=types.at(t);
                 variable=true;
+                if(moving) {
+                    // The variable gives its reference away, and gets a new value soon.
+                    moving=false;
+                    target.push();
+                    target.number(0);
+                    target.store(slot(t),{},false);
+                    target.pop();
+                    owned=true;
+                }
             }
         }
         anyCall=call;
@@ -2028,12 +2040,14 @@ struct Compiler {
             if(take("[")) {
                 bool character=type==textual;
                 if(!character && !isArray(type) && !isMap(type)) throw runtime_error("אין איברים לסוג "+type);
-                // The index may replace the variable or field holding the array.
-                if(!owned) retain();
+                // A variable keeps its array, since an expression cannot assign to
+                // it. A call in the index may replace a field that holds one.
+                bool borrow=variable && !owned && isArray(type);
+                if(!owned && !borrow) retain();
                 target.push();
                 index(type);
                 target.joinArguments(0);
-                target.runtime(character?"sugya_text_at":isMap(type)?"sugya_map_get":"sugya_get");
+                target.runtime(character?"sugya_text_at":isMap(type)?"sugya_map_get":borrow?"sugya_item":"sugya_get");
                 type=element(type);
                 owned=managed(type);
                 variable=call=false;
@@ -2353,7 +2367,10 @@ struct Compiler {
                 int offset=slot(name);
                 Type type=types.at(name);
                 if(path.empty() && borrowed(name)) throw runtime_error("אין להחליף את דידי");
+                moving=path.empty() && type==textual && pos+1<tokens.size() && tokens[pos]==name &&
+                    tokens[pos+1]=="צרף" && std::count(tokens.begin()+pos+1,tokens.end(),name)==0;
                 Type actual=expr();
+                moving=false;
                 vector<int> fields;
                 for(auto& key:path) fields.push_back(fieldOffset(type,key));
                 if(!accept(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);

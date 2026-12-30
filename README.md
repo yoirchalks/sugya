@@ -213,6 +213,41 @@ Number words from zero to ten are:
 
 Decimal digits are also accepted.
 
+### Types of numbers
+
+A number without a declared type is a `מנינא`, or a `כפול` if it has a decimal
+point. Write another type before the name of a variable, constant, parameter or
+field, before the name of a function that returns it, or after `סדרא`:
+
+```text
+יהא עשרוני מחיר ליהוי 19.90
+קבוע צף יחס ליהוי 0.5
+```
+
+| Type | Values |
+|---|---|
+| `מנינא` | 64-bit integer, which wraps around on overflow |
+| `קצר` | 16-bit integer |
+| `שלם` | 32-bit integer |
+| `ארוך` | 64-bit integer |
+| `טבעי` | 64-bit integer from 0 to 18446744073709551615 |
+| `צף` | 32-bit floating point |
+| `כפול` | 64-bit floating point |
+| `עשרוני` | exact decimal with 6 digits after the point, up to about 9.2 trillion |
+| `קבוע` | binary fixed point, with 32 bits on each side of the point |
+
+Overflow stops the program in every type except `מנינא`, `צף` and `כפול`. These
+words are not reserved, so `יהא כפול ליהוי 3` still creates a variable named `כפול`.
+
+Types can be mixed. A number written in the program takes the type of the other
+operand if it fits. Otherwise the result has the wider type, in this order: `כפול`,
+`צף`, `עשרוני`, `קבוע`, `טבעי`, `ארוך`, `מנינא`, `שלם`, `קצר`. A negative number
+cannot meet a `טבעי`, even in a comparison. Assigning to a whole number drops the
+fraction. A position in an array or text must be a whole number.
+
+See [examples/22-number-types.sugya](examples/22-number-types.sugya) and
+[tutorial 22](tutorials/22-number-types.md).
+
 ### Text
 
 Text uses double quotes:
@@ -280,6 +315,14 @@ Print the rest of a line literally with:
 תא שמע מילתא This text is printed as written
 ```
 
+### Comments
+
+&lrm;`פירושא` starts a comment, which continues to the end of the line:
+
+```text
+פירושא this line is ignored
+```
+
 ### Input
 
 Read a signed integer with `בעי()`:
@@ -341,7 +384,7 @@ See [examples/files.sugya](examples/files.sugya).
 תא שמע(חושבנא.אקראי(1, 6))
 ```
 
-Sugya has only integers, so each constant is a function that multiplies its
+These functions work with integers, so each constant is a function that multiplies its
 argument. Pass a larger number for more digits: `חושבנא.אוילר(1000)` is 2718.
 
 | Constant | Meaning |
@@ -374,6 +417,70 @@ program with an error. The random numbers are not suitable for passwords or othe
 secrets. Sine and cosine use the exact π.
 
 See [examples/math.sugya](examples/math.sugya) and [tutorial 18](tutorials/18-math.md).
+
+### Complex numbers
+
+&lrm;`חושבנא.מרוכב(3, 4)` is the complex number 3+4i. Its parts are `כפול`, and its type
+is `מרוכב`, for parameters, results, fields and arrays:
+
+```text
+לשנא דארמית
+אייתי חושבנא
+יהא ז ליהוי חושבנא.שורש(חושבנא.מרוכב(בציר 4, 0))
+תא שמע(ז)
+```
+
+This prints `0+2i`. All calculations go through `חושבנא`: operators
+do not accept complex numbers, and the type `מרוכב` exists only in a program that
+imports it. `תא שמע` and `צרף` can write them.
+
+| Function | Result |
+|---|---|
+| `חושבנא.מרוכב(אמיתי, דמיוני)` | a complex number from its two parts |
+| `חושבנא.מקוטב(גודל, זווית)` | a complex number from its size and angle |
+| `חושבנא.אמיתי(ז)`, `חושבנא.דמיוני(ז)` | real or imaginary part |
+| `חושבנא.גודל(ז)`, `חושבנא.זווית(ז)` | size, and angle from -180 to 180 |
+| `חושבנא.חיבור(א, ב)`, `חושבנא.חיסור(א, ב)` | sum or difference |
+| `חושבנא.כפל(א, ב)`, `חושבנא.חילוק(א, ב)` | product or quotient |
+| `חושבנא.צמוד(ז)` | conjugate |
+| `חושבנא.חזקה(ז, מעריך)` | power with an integer exponent |
+| `חושבנא.שורש(ז)` | square root, with a real part that is not negative |
+| `חושבנא.שוים(א, ב)` | 1 if both parts are equal, otherwise 0 |
+
+Angles are in degrees. Dividing by zero stops the program. A program that imports
+`חושבנא` cannot name a class `מרוכב`.
+
+See [examples/23-complex.sugya](examples/23-complex.sugya) and
+[tutorial 23](tutorials/23-complex.md).
+
+### Waves in a signal
+
+Two functions of `חושבנא` calculate the fast Fourier transform (FFT), which finds the
+waves that a list of samples is made of:
+
+| Function | Result |
+|---|---|
+| `חושבנא.תדרים(דגימות)` | the waves in a `סדרא` of `מנינא`, `כפול` or `מרוכב` |
+| `חושבנא.דגימות(תדרים)` | the samples again, from a `סדרא מרוכב` of waves |
+
+```text
+לשנא דארמית
+אייתי חושבנא
+יהא ת ליהוי חושבנא.תדרים([1, 2, 3, 4])
+תא שמע(ת[1])
+תא שמע(חושבנא.דגימות(ת)[1])
+```
+
+This prints `-2+2i` and `2+0i`. Both return a new `סדרא מרוכב` of the same length, and
+leave the one they receive unchanged. Place `נ` is the wave that turns `נ` full circles
+over all the samples. `תדרים` does not divide its results, and `דגימות` divides by the
+number of samples.
+
+Every length works, and a power of two is the fastest. The results are `כפול`, so a value
+that should be 0 may be a tiny fraction.
+
+See [examples/24-fft.sugya](examples/24-fft.sugya) and
+[tutorial 24](tutorials/24-fft.md).
 
 ### Windows and components
 
@@ -657,12 +764,12 @@ need not match the field list:
 ```text
 מינא נקודה(מנינא x, מנינא y) {
     בנה(מנינא א, מנינא ב) {
-        דידי.x = א * 2
-        דידי.y = ב * 3
+        דידי.x ליהוי א זימני 2
+        דידי.y ליהוי ב זימני 3
     }
 }
 
-יהא פ = נקודה(4, 5)
+יהא פ ליהוי נקודה(4, 5)
 ```
 
 When `בנה` is absent, the positional constructor generated from the fields is

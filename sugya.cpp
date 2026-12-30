@@ -16,6 +16,8 @@
 #include <vector>
 #include <cctype>
 #include <stdexcept>
+#include <cstring>
+#include <cmath>
 using namespace std;
 
 #ifdef __APPLE__
@@ -23,6 +25,10 @@ const string prefix = "_";
 #else
 const string prefix = "";
 #endif
+
+// The kinds of numbers, as in runtime.c. A value always takes one 64-bit register or
+// slot. Narrow integers are sign-extended, and a float has its bits in the low half.
+enum Kind { NUM_INTEGER=1, NUM_NATURAL, NUM_SHORT, NUM_LONG, NUM_FLOAT, NUM_DOUBLE, NUM_DECIMAL, NUM_FIXED, NUM_INT };
 
 // A backend. Expression results live in one register (RAX or X0), saved operands
 // on the machine stack, and variables at a byte offset below the frame pointer.
@@ -65,6 +71,66 @@ struct Target {
     virtual void compare(string op)=0;
     virtual void arithmetic(string op)=0;
     virtual void divide(bool remainder,string id)=0;
+    // Typed numbers. The operands have one kind, and are placed as by popOperands.
+    virtual void operandArguments()=0;              // both operands to the first arguments
+    virtual void fatal(string fn)=0;                // call a function that never returns
+    virtual void checkedArithmetic(int kind,string op,string id)=0;
+    virtual void unsignedDivide(bool remainder,string id)=0;
+    virtual void unsignedCompare(string op)=0;
+    virtual void floatArithmetic(bool wide,string op)=0;
+    virtual void floatCompare(bool wide,string op)=0;
+    virtual void numericNegate(int kind,string id)=0;
+    virtual void floatTruth(bool wide)=0;           // nonzero unless the value is 0 or -0
+    // Convert the result with instructions that keep the right operand, if possible.
+    virtual bool convertInline(int from,int to)=0;
+    virtual void saveRight()=0;
+    virtual void restoreRight()=0;
+    static bool isFloat(int kind) { return kind==NUM_FLOAT || kind==NUM_DOUBLE; }
+    static bool isSigned(int kind) { return kind==NUM_INTEGER || kind==NUM_SHORT || kind==NUM_LONG || kind==NUM_INT; }
+    void overflow(int kind) { argument(0,kind); fatal("sugya_numeric_overflow"); }
+    void numericBinary(int kind,string op,string id) {
+        static const map<string,int> slow={{"*",0},{"/",1},{"%",2}};
+        bool arithmeticOp=op=="+" || op=="-" || slow.count(op);
+        bool scaled=kind==NUM_DECIMAL || kind==NUM_FIXED;
+        if((isFloat(kind) && op=="%") || (scaled && (op=="*" || op=="/"))) {
+            operandArguments();
+            argument(2,kind);
+            argument(3,slow.at(op));
+            runtime("sugya_numeric_binary");
+        } else if(isFloat(kind)) {
+            if(arithmeticOp) floatArithmetic(kind==NUM_DOUBLE,op);
+            else floatCompare(kind==NUM_DOUBLE,op);
+        } else if(!arithmeticOp) {
+            if(kind==NUM_NATURAL) unsignedCompare(op); else compare(op);
+        } else if(op=="/" || op=="%") {
+            if(kind==NUM_NATURAL) unsignedDivide(op=="%",id);
+            else {
+                divide(op=="%",id);
+                if(kind==NUM_SHORT || kind==NUM_INT) checkRange(kind,id);
+            }
+        } else if(kind==NUM_INTEGER) arithmetic(op);
+        else checkedArithmetic(kind,op,id);
+    }
+    virtual void checkRange(int kind,string id)=0;  // of a narrow integer
+    void numericConvert(int from,int to) {
+        if(convertInline(from,to)) return;
+        resultArgument();
+        argument(1,from);
+        argument(2,to);
+        runtime("sugya_numeric_convert");
+    }
+    void convertLeft(int from,int to) {
+        if(convertInline(from,to)) return;
+        saveRight();
+        numericConvert(from,to);
+        restoreRight();
+    }
+    // Pass the result and its kind to a runtime function.
+    void numericCall(string fn,int kind) {
+        resultArgument();
+        argument(1,kind);
+        runtime(fn);
+    }
     virtual void printNumber()=0;
     virtual void leave()=0;
     virtual string function(string label,int variables)=0; // wrap code with a frame
@@ -157,6 +223,80 @@ struct X86: Target {
             <<id<<":\n  cqo\n  idiv rcx\n";
         if (remainder) code<<"  mov rax, rdx\n";
     }
+    void operandArguments() override { code<<"  mov rdi, rax\n  mov rsi, rcx\n"; }
+    void fatal(string fn) override {
+        code<<"  and rsp, -16\n  call "<<symbol(fn)<<"\n  ud2\n";
+    }
+    void unless(string condition,int kind,string id) {
+        code<<"  j"<<condition<<" Lnum"<<id<<"\n";
+        overflow(kind);
+        code<<"Lnum"<<id<<":\n";
+    }
+    void checkRange(int kind,string id) override {
+        code<<(kind==NUM_SHORT?"  movsx rcx, ax\n":"  movsxd rcx, eax\n")<<"  cmp rcx, rax\n";
+        unless("e",kind,id);
+    }
+    void checkedArithmetic(int kind,string op,string id) override {
+        if(kind==NUM_NATURAL && op=="*") code<<"  mul rcx\n";
+        else arithmetic(op);
+        if(kind==NUM_SHORT || kind==NUM_INT) checkRange(kind,id);
+        else unless(kind==NUM_NATURAL && op!="*"?"nc":"no",kind,id);
+    }
+    void unsignedDivide(bool remainder,string id) override {
+        code<<"  test rcx, rcx\n  jnz Lnum"<<id<<"\n";
+        fatal("sugya_div_error");
+        code<<"Lnum"<<id<<":\n  xor edx, edx\n  div rcx\n";
+        if(remainder) code<<"  mov rax, rdx\n";
+    }
+    void unsignedCompare(string op) override {
+        static const map<string,string> cc={{">","a"},{"<","b"},{"==","e"},{"!=","ne"},{">=","ae"},{"<=","be"}};
+        code<<"  cmp rax, rcx\n  set"<<cc.at(op)<<" al\n  movzx eax, al\n";
+    }
+    void toFloats(bool wide) {
+        code<<(wide?"  movq xmm0, rax\n  movq xmm1, rcx\n":"  movd xmm0, eax\n  movd xmm1, ecx\n");
+    }
+    void fromFloat(bool wide) { code<<(wide?"  movq rax, xmm0\n":"  movd eax, xmm0\n"); }
+    void floatArithmetic(bool wide,string op) override {
+        toFloats(wide);
+        code<<"  "<<(op=="+"?"add":op=="-"?"sub":op=="*"?"mul":"div")<<(wide?"sd":"ss")<<" xmm0, xmm1\n";
+        fromFloat(wide);
+    }
+    // Every comparison with NaN is false, except for !=.
+    void floatCompare(bool wide,string op) override {
+        toFloats(wide);
+        bool swap=op[0]=='<';
+        code<<(wide?"  ucomisd ":"  ucomiss ")<<(swap?"xmm1, xmm0\n":"xmm0, xmm1\n");
+        if(op=="==") code<<"  sete al\n  setnp cl\n  and al, cl\n";
+        else if(op=="!=") code<<"  setne al\n  setp cl\n  or al, cl\n";
+        else code<<(op.size()==2?"  setae al\n":"  seta al\n");
+        code<<"  movzx eax, al\n";
+    }
+    void numericNegate(int kind,string id) override {
+        if(kind==NUM_DOUBLE) code<<"  btc rax, 63\n";
+        else if(kind==NUM_FLOAT) code<<"  btc eax, 31\n";
+        else if(kind==NUM_NATURAL) { code<<"  test rax, rax\n"; unless("z",kind,id); }
+        else {
+            negate();
+            if(kind==NUM_SHORT || kind==NUM_INT) checkRange(kind,id);
+            else if(kind!=NUM_INTEGER) unless("no",kind,id);
+        }
+    }
+    // Shift the sign out.
+    void floatTruth(bool wide) override { code<<(wide?"  add rax, rax\n":"  add eax, eax\n"); }
+    bool convertInline(int from,int to) override {
+        if(from==to) return true;
+        if(isSigned(from)) {
+            if(to==NUM_INTEGER || to==NUM_LONG || (from==NUM_SHORT && to==NUM_INT)) return true;
+            if(!isFloat(to)) return false;
+            code<<(to==NUM_DOUBLE?"  cvtsi2sd xmm0, rax\n":"  cvtsi2ss xmm0, rax\n");
+        } else if(from==NUM_FLOAT && to==NUM_DOUBLE) code<<"  movd xmm0, eax\n  cvtss2sd xmm0, xmm0\n";
+        else if(from==NUM_DOUBLE && to==NUM_FLOAT) code<<"  movq xmm0, rax\n  cvtsd2ss xmm0, xmm0\n";
+        else return false;
+        fromFloat(to==NUM_DOUBLE);
+        return true;
+    }
+    void saveRight() override { code<<"  push rcx\n"; ++depth; }
+    void restoreRight() override { popTo("rcx"); }
     void printNumber() override {
         code<<"  mov rsi, rax\n  lea rdi, [rip + Lfmt]\n  xor eax, eax\n  call "<<prefix<<"printf\n";
     }
@@ -215,7 +355,8 @@ struct X86: Target {
             size_t n=out.size();
             if (row.rfind("  jz Lend",0)==0 && n>=4 && out[n-1]=="  test rax, rax" &&
                 out[n-2]=="  movzx eax, al" && out[n-3].rfind("  set",0)==0 && out[n-4]=="  cmp rax, rcx") {
-                static const map<string,string> inverse={{"g","le"},{"ge","l"},{"l","ge"},{"le","g"},{"e","ne"},{"ne","e"}};
+                static const map<string,string> inverse={{"g","le"},{"ge","l"},{"l","ge"},{"le","g"},{"e","ne"},{"ne","e"},
+                    {"a","be"},{"ae","b"},{"b","ae"},{"be","a"}};
                 string cond=out[n-3].substr(5,out[n-3].size()-8);
                 row="  j"+inverse.at(cond)+row.substr(4);
                 out.resize(n-3);
@@ -318,6 +459,8 @@ struct WindowsX86: X86 {
         code<<"  ud2\nLdiv"<<id<<":\n  cqo\n  idiv rcx\n";
         if(remainder) code<<"  mov rax, rdx\n";
     }
+    void operandArguments() override { code<<"  mov rdx, rcx\n  mov rcx, rax\n"; }
+    void fatal(string fn) override { call(symbol(fn)); code<<"  ud2\n"; }
     string function(string label,int variables) override {
         // Windows commits stack pages in order, so touch each page of a large frame.
         // Argument registers must survive, and flags need not.
@@ -350,6 +493,11 @@ struct WindowsX86: X86 {
             "EXTERN sugya_div_error:PROC\n"
             "EXTERN sugya_field_error:PROC\n"
             "EXTERN sugya_print_number:PROC\n"
+            "EXTERN sugya_numeric_binary:PROC\n"
+            "EXTERN sugya_numeric_convert:PROC\n"
+            "EXTERN sugya_numeric_overflow:PROC\n"
+            "EXTERN sugya_numeric_text:PROC\n"
+            "EXTERN sugya_print_numeric:PROC\n"
             "EXTERN sugya_array:PROC\n"
             "EXTERN sugya_array_of:PROC\n"
             "EXTERN sugya_extend:PROC\n"
@@ -474,6 +622,79 @@ struct Arm64: Target {
         if (remainder) code<<"  sdiv x2, x0, x1\n  msub x0, x2, x1, x0\n";
         else code<<"  sdiv x0, x0, x1\n";
     }
+    void operandArguments() override {}
+    void fatal(string fn) override { runtime(fn); code<<"  brk #1\n"; }
+    void unless(string condition,int kind,string id) {
+        code<<"  b."<<condition<<" Lnum"<<id<<"\n";
+        overflow(kind);
+        code<<"Lnum"<<id<<":\n";
+    }
+    void checkRange(int kind,string id) override {
+        code<<(kind==NUM_SHORT?"  sxth x2, w0\n":"  sxtw x2, w0\n")<<"  cmp x2, x0\n";
+        unless("eq",kind,id);
+    }
+    void checkedArithmetic(int kind,string op,string id) override {
+        if(kind==NUM_SHORT || kind==NUM_INT) { arithmetic(op); checkRange(kind,id); }
+        else if(op=="*") {
+            code<<(kind==NUM_NATURAL?"  umulh":"  smulh")<<" x2, x0, x1\n  mul x0, x0, x1\n"
+                <<(kind==NUM_NATURAL?"  cmp x2, #0\n":"  cmp x2, x0, asr #63\n");
+            unless("eq",kind,id);
+        } else {
+            code<<(op=="+"?"  adds":"  subs")<<" x0, x0, x1\n";
+            unless(kind!=NUM_NATURAL?"vc":op=="+"?"cc":"cs",kind,id);
+        }
+    }
+    void unsignedDivide(bool remainder,string id) override {
+        code<<"  cbnz x1, Lnum"<<id<<"\n";
+        fatal("sugya_div_error");
+        code<<"Lnum"<<id<<":\n";
+        if(remainder) code<<"  udiv x2, x0, x1\n  msub x0, x2, x1, x0\n";
+        else code<<"  udiv x0, x0, x1\n";
+    }
+    void unsignedCompare(string op) override {
+        static const map<string,string> cc={{">","hi"},{"<","lo"},{"==","eq"},{"!=","ne"},{">=","hs"},{"<=","ls"}};
+        code<<"  cmp x0, x1\n  cset x0, "<<cc.at(op)<<"\n";
+    }
+    void toFloats(bool wide) {
+        code<<(wide?"  fmov d0, x0\n  fmov d1, x1\n":"  fmov s0, w0\n  fmov s1, w1\n");
+    }
+    void fromFloat(bool wide) { code<<(wide?"  fmov x0, d0\n":"  fmov w0, s0\n"); }
+    void floatArithmetic(bool wide,string op) override {
+        toFloats(wide);
+        code<<"  "<<(op=="+"?"fadd":op=="-"?"fsub":op=="*"?"fmul":"fdiv")
+            <<(wide?" d0, d0, d1\n":" s0, s0, s1\n");
+        fromFloat(wide);
+    }
+    // Every comparison with NaN is false, except for !=.
+    void floatCompare(bool wide,string op) override {
+        static const map<string,string> cc={{">","gt"},{"<","mi"},{"==","eq"},{"!=","ne"},{">=","ge"},{"<=","ls"}};
+        toFloats(wide);
+        code<<(wide?"  fcmp d0, d1\n":"  fcmp s0, s1\n")<<"  cset x0, "<<cc.at(op)<<"\n";
+    }
+    void numericNegate(int kind,string id) override {
+        if(kind==NUM_DOUBLE) code<<"  eor x0, x0, #0x8000000000000000\n";
+        else if(kind==NUM_FLOAT) code<<"  eor w0, w0, #0x80000000\n";
+        else if(kind==NUM_NATURAL) { code<<"  cmp x0, #0\n"; unless("eq",kind,id); }
+        else if(kind==NUM_INTEGER) negate();
+        else if(kind==NUM_SHORT || kind==NUM_INT) { negate(); checkRange(kind,id); }
+        else { code<<"  negs x0, x0\n"; unless("vc",kind,id); }
+    }
+    // Shift the sign out.
+    void floatTruth(bool wide) override { code<<(wide?"  lsl x0, x0, #1\n":"  lsl w0, w0, #1\n"); }
+    bool convertInline(int from,int to) override {
+        if(from==to) return true;
+        if(isSigned(from)) {
+            if(to==NUM_INTEGER || to==NUM_LONG || (from==NUM_SHORT && to==NUM_INT)) return true;
+            if(!isFloat(to)) return false;
+            code<<(to==NUM_DOUBLE?"  scvtf d0, x0\n":"  scvtf s0, x0\n");
+        } else if(from==NUM_FLOAT && to==NUM_DOUBLE) code<<"  fmov s0, w0\n  fcvt d0, s0\n";
+        else if(from==NUM_DOUBLE && to==NUM_FLOAT) code<<"  fmov d0, x0\n  fcvt s0, d0\n";
+        else return false;
+        fromFloat(to==NUM_DOUBLE);
+        return true;
+    }
+    void saveRight() override { code<<"  str x1, [sp, #-16]!\n"; }
+    void restoreRight() override { popArgument(1); }
     // Apple passes variadic arguments differently, so do not call printf directly.
     void printNumber() override { runtime("sugya_print_number"); }
     void leave() override { code<<"  mov sp, x29\n  ldp x29, x30, [sp], #16\n  ret\n"; }
@@ -544,7 +765,8 @@ struct Arm64: Target {
             // A comparison immediately used as a condition can branch on flags.
             else if (row.rfind("  cbz x0, Lend",0)==0 && n>=2 &&
                 out[n-1].rfind("  cset x0, ",0)==0 && out[n-2].rfind("  cmp ",0)==0) {
-                static const map<string,string> inverse={{"gt","le"},{"ge","lt"},{"lt","ge"},{"le","gt"},{"eq","ne"},{"ne","eq"}};
+                static const map<string,string> inverse={{"gt","le"},{"ge","lt"},{"lt","ge"},{"le","gt"},{"eq","ne"},{"ne","eq"},
+                    {"hi","ls"},{"hs","lo"},{"lo","hs"},{"ls","hi"}};
                 row="  b."+inverse.at(out[n-1].substr(11))+row.substr(9);
                 out.pop_back();
             }
@@ -575,13 +797,21 @@ struct Compiler {
     vector<Block> blocks;
     ostringstream literals;
 
-    // A type is מנינא, מילתא, a class name, סדרא followed by any type, or מילון
+    // A type is a number, מילתא, a class name, סדרא followed by any type, or מילון
     // followed by the type of its keys, which is מנינא or מילתא, and any type.
     // דילמא before a class is that object or ליכא, which is a null reference.
-    // All but מנינא are counted references.
+    // All but numbers are counted references.
     using Type=string;
     struct Method { string runtime; vector<Type> args; Type returns; };
     const Type integer="מנינא", textual="מילתא";
+    const Type complex="מרוכב";
+    const Type signedInteger="שלם", unsignedInteger="טבעי", shortInteger="קצר",
+        longInteger="ארוך", floating="צף", doubleFloating="כפול",
+        decimal="עשרוני", fixedPoint="קבוע";
+    const set<Type> numericTypes={
+        integer,signedInteger,unsignedInteger,shortInteger,longInteger,
+        floating,doubleFloating,decimal,fixedPoint
+    };
     const Type arrayPrefix="סדרא ", mapPrefix="מילון ", maybePrefix="דילמא ";
     const Type nothing="ליכא"; // the type of ליכא itself, which fits any דילמא
     // Built-in objects, whose names exist only in a file that imports them. There
@@ -594,7 +824,110 @@ struct Compiler {
     // Built-in classes that come with the window. A program may define its own
     // class or function with the same name instead.
     set<Type> shapes;
-    bool managed(const Type& t) { return t!=integer; }
+    bool numeric(const Type& t) {
+        return numericTypes.count(t) && !classes.count(t) && !interfaces.count(t);
+    }
+    int numericKind(const Type& t) {
+        static const map<Type,int> kinds={
+            {integer,NUM_INTEGER},{signedInteger,NUM_INT},{unsignedInteger,NUM_NATURAL},
+            {shortInteger,NUM_SHORT},{longInteger,NUM_LONG},{floating,NUM_FLOAT},
+            {doubleFloating,NUM_DOUBLE},{decimal,NUM_DECIMAL},{fixedPoint,NUM_FIXED}
+        };
+        return kinds.at(t);
+    }
+    bool integral(const Type& t) {
+        return numeric(t) && (numericKind(t)==NUM_NATURAL || Target::isSigned(numericKind(t)));
+    }
+    // The digits of the last expression when it is only a number, perhaps negative.
+    // Such a number is converted here, exactly, and not while the program runs.
+    string literal;
+    // The bits of a literal as a value of the type, or false if it does not fit.
+    bool encode(const string& text,const Type& type,long long& bits) {
+        int kind=numericKind(type);
+        if(kind==NUM_FLOAT || kind==NUM_DOUBLE) {
+            double wide=strtod(text.c_str(),nullptr);
+            float narrow=strtof(text.c_str(),nullptr);
+            if(kind==NUM_DOUBLE?std::isinf(wide):std::isinf(narrow)) return false;
+            bits=0;
+            if(kind==NUM_DOUBLE) memcpy(&bits,&wide,sizeof wide);
+            else {
+                unsigned int low;
+                memcpy(&low,&narrow,sizeof narrow);
+                bits=low;
+            }
+            return true;
+        }
+        bool negative=text[0]=='-';
+        size_t dot=text.find('.');
+        string whole=text.substr(negative,dot==string::npos?dot:dot-negative);
+        string fraction=dot==string::npos?"":text.substr(dot+1);
+        const unsigned long long most=~0ULL;
+        unsigned long long value=0;
+        auto append=[&](int digit) {
+            if(value>(most-digit)/10) return false;
+            value=value*10+digit;
+            return true;
+        };
+        for(char c:whole) if(!append(c-'0')) return false;
+        if(kind==NUM_DECIMAL) {
+            for(size_t i=0;i<6;++i) if(!append(i<fraction.size()?fraction[i]-'0':0)) return false;
+            if(fraction.size()>6 && fraction[6]>='5' && !++value) return false;
+        } else if(kind==NUM_FIXED) {
+            if(value>1ULL<<31) return false;
+            value=(value<<32)+(unsigned long long)(strtod(("0."+fraction+"0").c_str(),nullptr)*4294967296.0+0.5);
+        } else if(fraction.find_first_not_of('0')!=string::npos) return false;
+        if(kind==NUM_NATURAL) {
+            if(negative && value) return false;
+        } else {
+            unsigned long long limit=kind==NUM_SHORT?1ULL<<15:kind==NUM_INT?1ULL<<31:1ULL<<63;
+            if(value>limit-!negative) return false;
+        }
+        bits=(long long)(negative?0-value:value);
+        return true;
+    }
+    void emitLiteral(const string& text,const Type& type) {
+        long long bits;
+        if(!encode(text,type,bits)) throw runtime_error("המספר "+text+" אינו מתאים לסוג "+type);
+        target.number(bits);
+    }
+    // Convert the expression just evaluated. Types that are not numbers stay as they are.
+    void convert(const Type& actual,const Type& required) {
+        if(!numeric(actual) || !numeric(required) || actual==required) return;
+        if(!literal.empty()) emitLiteral(literal,required);
+        else target.numericConvert(numericKind(actual),numericKind(required));
+        literal.clear();
+    }
+    // The type in which an operator works. A literal takes the type of the other
+    // operand if it fits there.
+    Type numericCommon(const Type& left,const string& leftLiteral,const Type& right,const string& rightLiteral) {
+        if(left==right) return left;
+        if(leftLiteral.empty()!=rightLiteral.empty()) {
+            const Type& other=leftLiteral.empty()?left:right;
+            const string& text=leftLiteral.empty()?rightLiteral:leftLiteral;
+            long long bits;
+            if(!integral(other)) return other;
+            if(text.find('.')==string::npos && encode(text,other,bits)) return other;
+        }
+        for(auto& type:{doubleFloating,floating,decimal,fixedPoint,unsignedInteger,longInteger,integer,signedInteger})
+            if(left==type || right==type) return type;
+        return shortInteger;
+    }
+    // Built-in functions take whole numbers of any type, but never drop a fraction.
+    bool accepts(const Type& actual,const Type& required) {
+        return numeric(actual) && numeric(required) && (integral(actual) || !integral(required));
+    }
+    // A position or a length.
+    void wholeNumber() {
+        Type type=expr();
+        number(type);
+        if(!integral(type)) throw runtime_error("ציפיתי למספר שלם וקיבלתי "+type);
+        convert(type,integer);
+    }
+    void condition(const Type& type) {
+        number(type);
+        if(type==floating || type==doubleFloating) target.floatTruth(type==doubleFloating);
+    }
+    bool managed(const Type& t) { return !numeric(t); }
     bool isArray(const Type& t) { return t.rfind(arrayPrefix,0)==0; }
     bool isMap(const Type& t) { return t.rfind(mapPrefix,0)==0; }
     Type keyType(const Type& map) {
@@ -616,18 +949,23 @@ struct Compiler {
     }
     bool known(const Type& t) {
         Type base=innermost(t);
-        return base==integer || base==textual || classes.count(base) || interfaces.count(base) || imported.count(base);
+        return numeric(base) || base==textual || classes.count(base) ||
+            interfaces.count(base) || imported.count(base) || isComplex(base);
+    }
+    // Complex numbers belong to חושבנא. Only its functions calculate with them.
+    bool isComplex(const Type& t) {
+        return t==complex && imported.count(mathematics) && !classes.count(t) && !interfaces.count(t);
     }
     // Objects and arrays cannot be printed or joined.
     void plain(const Type& t,string error) {
-        if(t!=integer && t!=textual) throw runtime_error(error+t);
+        if(!numeric(t) && t!=textual && !isComplex(t)) throw runtime_error(error+t);
     }
     Type typeName() {
         string name=next();
         if(name=="סדרא") return arrayPrefix+typeName();
         if(name=="דילמא") {
             Type type=typeName();
-            if(type==integer || type==textual || type!=innermost(type) || imported.count(type))
+            if(numeric(type) || isComplex(type) || type==textual || type!=innermost(type) || imported.count(type))
                 throw runtime_error("דילמא מתאים רק למינא או לתנאי, ולא ל"+type);
             return maybePrefix+type;
         }
@@ -660,6 +998,7 @@ struct Compiler {
     // Whether a value of one type may be used where another is required. Arrays
     // must match exactly, since a subclass array cannot accept a parent object.
     bool fits(Type actual,const Type& required) {
+        if(numeric(actual) && numeric(required)) return true;
         if(isMaybe(required)) return actual==nothing || fits(certain(actual),certain(required));
         for(;!actual.empty();actual=parentOf(actual)) {
             if(actual==required) return true;
@@ -669,9 +1008,10 @@ struct Compiler {
         return false;
     }
     // Whether the result can be given where a type is required. A דילמא can stand
-    // for its object, and then the program checks that there is one.
+    // for its object, and then the program checks that there is one. A number is
+    // converted, so this must directly follow the expression.
     bool accept(const Type& actual,const Type& required) {
-        if(fits(actual,required)) return true;
+        if(fits(actual,required)) { convert(actual,required); return true; }
         if(!isMaybe(actual) || !fits(certain(actual),required)) return false;
         present();
         return true;
@@ -865,16 +1205,20 @@ struct Compiler {
         static const set<string> others={"=",".","[","(","+","-"};
         return tokens.size()>1 && tokens[0]=="קבוע" && !others.count(tokens[1]);
     }
+    map<string,Type> constantTypes; // of those declared with a type
     void recordConstant() {
         static const set<string> simple={"(",")","+","-","*","/","%","==","!=","<",">","<=",">=","&&","||","!","צרף","אין","לאו"};
-        if(tokens.size()<4 || constants.count(tokens[1])) return;
-        vector<string> value(tokens.begin()+3,tokens.end());
+        size_t equals=find(tokens.begin(),tokens.end(),"=")-tokens.begin();
+        if(equals<2 || equals+1>=tokens.size() || constants.count(tokens[equals-1])) return;
+        string name=tokens[equals-1];
+        vector<string> value(tokens.begin()+equals+1,tokens.end());
         for(auto& token:value) {
             auto known=constants.find(token);
             if(token[0]!='"' && !isdigit((unsigned char)token[0]) && !simple.count(token) &&
                (known==constants.end() || known->second.empty())) { value.clear(); break; }
         }
-        constants[tokens[1]]=value;
+        constants[name]=value;
+        if(equals==3) constantTypes[name]=tokens[1];
     }
     Type constant(string name) {
         auto value=constants.at(name);
@@ -885,6 +1229,11 @@ struct Compiler {
         Type type=expr();
         value.swap(tokens);
         pos=position; chainEnd=end;
+        auto typed=constantTypes.find(name);
+        if(typed!=constantTypes.end()) {
+            convert(type,typed->second);
+            type=typed->second;
+        }
         return type;
     }
     map<string,Type> types; // variables of the function being emitted
@@ -1025,7 +1374,8 @@ struct Compiler {
         target.push();
         if(name=="מצא" && isObject(value)) {
             // The alternative may be ליכא, and then so may the result.
-            if(!accept(expr(),key)) throw runtime_error("סוג ארגומנט שגוי, נדרש "+key);
+            Type actual=expr();
+            if((numeric(actual) && !accepts(actual,key)) || !accept(actual,key)) throw runtime_error("סוג ארגומנט שגוי, נדרש "+key);
             target.push();
             if(!take(",")) throw runtime_error("מספר ארגומנטים שגוי "+name);
             Type other=expr(), result=fits(other,value)?value:maybePrefix+value;
@@ -1044,8 +1394,8 @@ struct Compiler {
         expect("(");
         if(take(")")) target.number(0);
         else {
-            if(item!=integer && item!=textual) throw runtime_error("אין ערך התחלתי לסוג "+item);
-            number(expr());
+            if(!numeric(item) && item!=textual) throw runtime_error("אין ערך התחלתי לסוג "+item);
+            wholeNumber();
             expect(")");
         }
         target.resultArgument();
@@ -1063,9 +1413,10 @@ struct Compiler {
         while(take(",")) {
             target.push();
             // Different subclasses make an array of the nearest class they share.
-            Type shared=common(item,expr());
+            Type actual=expr(), shared=common(item,actual);
             if(shared.empty()) throw runtime_error("סוג איבר שגוי, נדרש "+item);
             item=shared;
+            convert(actual,item);
             target.joinArguments(0);
             target.runtime("sugya_extend");
         }
@@ -1170,13 +1521,29 @@ struct Compiler {
             {"פאי",{{{"pi",{integer},integer}}}},
             {"אלכסון",{{{"diagonal",{integer},integer}}}},
             {"אוילר",{{{"euler",{integer},integer}}}},
+            {"מרוכב",{{{"complex",{doubleFloating,doubleFloating},complex}}}},
+            {"אמיתי",{{{"complex_real",{complex},doubleFloating}}}},
+            {"דמיוני",{{{"complex_imaginary",{complex},doubleFloating}}}},
+            {"חיבור",{{{"complex_add",{complex,complex},complex}}}},
+            {"חיסור",{{{"complex_subtract",{complex,complex},complex}}}},
+            {"כפל",{{{"complex_multiply",{complex,complex},complex}}}},
+            {"חילוק",{{{"complex_divide",{complex,complex},complex}}}},
             {"אקראי",{{{"random",{integer,integer},integer}}}},
             {"זרע",{{{"seed",{integer},integer}}}},
             {"מוחלט",{{{"absolute",{integer},integer}}}},
             {"מזער",{{{"minimum",{integer,integer},integer}}}},
             {"מרב",{{{"maximum",{integer,integer},integer}}}},
-            {"חזקה",{{{"power",{integer,integer},integer}}}},
-            {"שורש",{{{"root",{integer},integer}}}},
+            {"מקוטב",{{{"complex_polar",{doubleFloating,doubleFloating},complex}}}},
+            {"צמוד",{{{"complex_conjugate",{complex},complex}}}},
+            {"גודל",{{{"complex_magnitude",{complex},doubleFloating}}}},
+            {"זווית",{{{"complex_angle",{complex},doubleFloating}}}},
+            {"שוים",{{{"complex_equal",{complex,complex},integer}}}},
+            {"חזקה",{{{"power",{integer,integer},integer}},{{"complex_power",{complex,integer},complex}}}},
+            {"שורש",{{{"root",{integer},integer}},{{"complex_root",{complex},complex}}}},
+            {"תדרים",{{{"transform",{arrayPrefix+complex},arrayPrefix+complex}},
+                      {{"transform_doubles",{arrayPrefix+doubleFloating},arrayPrefix+complex}},
+                      {{"transform_integers",{arrayPrefix+integer},arrayPrefix+complex}}}},
+            {"דגימות",{{{"transform_back",{arrayPrefix+complex},arrayPrefix+complex}}}},
             {"לוג",{{{"logarithm",{integer,integer},integer}}}},
             {"מחלק",{{{"divisor",{integer,integer},integer}}}},
             {"כפולה",{{{"multiple",{integer,integer},integer}}}},
@@ -1208,7 +1575,18 @@ struct Compiler {
         if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+module+"."+name);
         vector<Type> args;
         if(!take(")")) {
-            do { args.push_back(expr()); target.push(); } while(take(","));
+            do {
+                Type actual=expr();
+                for(auto& form:methods.at(name)) {
+                    auto& wanted=form.method.args;
+                    if(args.size()<wanted.size() && numeric(wanted[args.size()]) && accepts(actual,wanted[args.size()])) {
+                        convert(actual,wanted[args.size()]);
+                        actual=wanted[args.size()];
+                    }
+                }
+                args.push_back(actual);
+                target.push();
+            } while(take(","));
             expect(")");
         }
         bool counted=false;
@@ -1235,7 +1613,8 @@ struct Compiler {
         for(size_t i=0;i<m.args.size();++i) {
             if(peek()==")" || (i && !take(","))) throw runtime_error("מספר ארגומנטים שגוי "+name);
             Type actual=expr();
-            if(!accept(actual,m.args[i])) throw runtime_error("סוג ארגומנט שגוי, נדרש "+m.args[i]);
+            if((numeric(actual) && !accepts(actual,m.args[i])) || !accept(actual,m.args[i]))
+                throw runtime_error("סוג ארגומנט שגוי, נדרש "+m.args[i]);
             target.push();
         }
         if(!take(")")) throw runtime_error("מספר ארגומנטים שגוי "+name);
@@ -1280,9 +1659,12 @@ struct Compiler {
     }
     // [ has been read: a position, or a key of a map.
     void index(const Type& container) {
-        Type actual=expr();
-        if(!isMap(container)) number(actual);
-        else if(actual!=keyType(container)) throw runtime_error("סוג מפתח שגוי, נדרש "+keyType(container));
+        if(!isMap(container)) wholeNumber();
+        else {
+            Type actual=expr(), key=keyType(container);
+            if(integral(actual) && key==integer) convert(actual,key);
+            else if(actual!=key) throw runtime_error("סוג מפתח שגוי, נדרש "+key);
+        }
         expect("]");
     }
     // Release the object saved on top of the stack, keeping the result.
@@ -1363,7 +1745,11 @@ struct Compiler {
                 tokens.back()+= "=";
                 continue;
             }
-            if (w.front()!='"' && w.find_first_of("+-*/%=!<>&|")!=string::npos)
+            bool decimalLiteral=w.size()>1 && isdigit((unsigned char)w.front()) &&
+                w.find('.')!=string::npos &&
+                w.find_first_not_of("0123456789.")==string::npos;
+            if (w.front()!='"' && !decimalLiteral &&
+                w.find_first_of("+-*/%=!<>&|")!=string::npos)
                 throw runtime_error("בלשון ארמית יש להשתמש במילים");
             tokens.push_back(aliases.count(w)?aliases.at(w):w);
         }
@@ -1403,7 +1789,8 @@ struct Compiler {
             if (isalnum(c) || c=='_' || c>=128) {
                 while (i<s.size()) {
                     unsigned char d=s[i];
-                    if (!(isalnum(d) || d=='_' || d>=128)) break;
+                    if (!(isalnum(d) || d=='_' || d>=128 ||
+                          (isdigit(c) && d=='.'))) break;
                     ++i;
                 }
             } else if ((c=='&'||c=='|') && i<s.size() && s[i]==c) ++i;
@@ -1431,7 +1818,7 @@ struct Compiler {
     }
     // Every expression leaves its value as the result. Save left operands on the stack.
     void number(const Type& type) {
-        if (type!=integer) throw runtime_error("ציפיתי למנינא וקיבלתי "+type);
+        if (!numeric(type)) throw runtime_error("ציפיתי למספר וקיבלתי "+type);
     }
     bool borrowed(string name) { return name=="דידי" && owners.count(current); }
     void cleanup() {
@@ -1478,10 +1865,10 @@ struct Compiler {
         Type type=integer;
         Block block{"Lnext"+id,"Lend"+id,line,false,returned};
         if(range) {
-            number(expr());
+            wholeNumber();
             target.push();
             expect("עד");
-            number(expr());
+            wholeNumber();
             declareHeld(block,limit,integer);
             target.pop();
         } else {
@@ -1555,12 +1942,27 @@ struct Compiler {
     Type primary() {
         Type type=integer;
         bool owned=false, variable=false, call=false, anyCall=false;
-        if (take("(")) { type=expr(); expect(")"); owned=managed(type); }
+        string text; // of a literal
+        if (take("(")) { type=expr(); text=literal; expect(")"); owned=managed(type); }
         else {
             string t=next();
-            if (t=="-" || t=="!") {
-                number(expr(6));
-                if (t=="-") target.negate(); else target.invert();
+            if (t=="-") {
+                type=expr(6);
+                number(type);
+                if(literal.empty()) target.numericNegate(numericKind(type),to_string(++serial));
+                else {
+                    literal=literal[0]=='-'?literal.substr(1):"-"+literal;
+                    if(type==unsignedInteger) type=integer;
+                    emitLiteral(literal,type);
+                }
+                called=false;
+                return type;
+            }
+            if (t=="!") {
+                type=expr(6);
+                condition(type);
+                target.invert();
+                literal.clear();
                 called=false;
                 return integer;
             }
@@ -1595,10 +1997,13 @@ struct Compiler {
                 throw runtime_error("כדי להשתמש ב"+t+" יש לכתוב בראש הקובץ: אייתי "+t);
             } else if (t=="אין" || t=="לאו") target.number(t=="אין");
             else if (isdigit((unsigned char)t[0])) {
-                size_t n;
-                auto value=stoll(t,&n);
-                if (n!=t.size()) throw runtime_error("מספר לא חוקי");
-                target.number(value);
+                size_t dot=t.find('.');
+                if(t.find_first_not_of("0123456789.")!=string::npos || t.back()=='.' ||
+                   (dot!=string::npos && t.find('.',dot+1)!=string::npos)) throw runtime_error("מספר לא חוקי");
+                long long bits;
+                type=dot!=string::npos?doubleFloating:encode(t,integer,bits)?integer:unsignedInteger;
+                emitLiteral(t,type);
+                text=t;
             } else if (take("(")) {
                 if(interfaces.count(t)) throw runtime_error("אין ליצור עצם מתנאי: "+t);
                 if(classes.count(t)) { construct(t); type=t; }
@@ -1619,6 +2024,7 @@ struct Compiler {
         }
         anyCall=call;
         while(pos!=chainEnd && (peek()=="." || peek()=="[")) {
+            text.clear();
             if(take("[")) {
                 bool character=type==textual;
                 if(!character && !isArray(type) && !isMap(type)) throw runtime_error("אין איברים לסוג "+type);
@@ -1681,6 +2087,7 @@ struct Compiler {
         if(managed(type) && !owned) retain(isMaybe(type));
         called=call;
         calledInChain=anyCall;
+        literal=text;
         return type;
     }
     // Without maybe, a null reference is a field that בנה has not set yet.
@@ -1702,7 +2109,8 @@ struct Compiler {
     // The result type of an expression. References are owned by the consumer.
     Type expr(int minPrec=1) {
         Type type=primary();
-        while (true) {
+        for(bool first=true;;first=false) {
+            if(!first) literal.clear();
             string op=peek();
             static const set<string> comparisons={">","<","==","!=",">=","<="};
             int prec=op=="||"?1:op=="&&"?2:comparisons.count(op)?3:(op=="+"||op=="-"||op=="צרף")?4:
@@ -1710,9 +2118,12 @@ struct Compiler {
             if (prec<minPrec) return type;
             if (op=="צרף") {
                 next();
+                plain(type,"אין לצרף ");
+                joinable(type);
                 target.push();
                 Type right=expr(prec+1);
-                for(auto& t:{type,right}) plain(t,"אין לצרף ");
+                plain(right,"אין לצרף ");
+                joinable(right);
                 target.joinArguments(int(managed(type))+2*int(managed(right)));
                 target.runtime("sugya_join");
                 type=textual;
@@ -1746,19 +2157,40 @@ struct Compiler {
             next();
             if (prec<=2) {
                 string label="Lbool"+to_string(++serial);
+                condition(type);
                 target.branch(op=="||",label);
-                number(expr(prec+1));
+                condition(expr(prec+1));
+                type=integer;
                 target.label(label);
                 target.truth();
                 continue;
             }
+            string leftLiteral=literal;
             target.push();
-            number(expr(prec+1));
+            Type right=expr(prec+1);
+            number(right);
+            Type common=numericCommon(type,leftLiteral,right,literal);
+            convert(right,common);
             target.popOperands();
-            if (prec==3) target.compare(op);
-            else if (op=="/" || op=="%") target.divide(op=="%",to_string(++serial));
-            else target.arithmetic(op);
+            if(type!=common) {
+                if(!leftLiteral.empty()) emitLiteral(leftLiteral,common);
+                else target.convertLeft(numericKind(type),numericKind(common));
+            }
+            target.numericBinary(numericKind(common),op,to_string(++serial));
+            type=prec==3?integer:common;
         }
+    }
+    // sugya_join writes signed integers itself. Other numbers become text first.
+    void joinable(Type& type) {
+        if(isComplex(type)) {
+            target.resultArgument();
+            target.runtime("sugya_math_complex_text");
+            type=textual;
+            return;
+        }
+        if(!numeric(type) || Target::isSigned(numericKind(type))) return;
+        target.numericCall("sugya_numeric_text",numericKind(type));
+        type=textual;
     }
     void statement() {
         target.line(line);
@@ -1772,10 +2204,12 @@ struct Compiler {
             expect("שמע"); expect("(");
             Type type=expr();
             plain(type,"אין להדפיס ");
+            if(isComplex(type)) joinable(type);
             if (type==textual) {
                 target.resultArgument();
                 target.runtime("sugya_print");
-            } else target.printNumber();
+            } else if(type==integer) target.printNumber();
+            else target.numericCall("sugya_print_numeric",numericKind(type));
             expect(")");
         } else if (take("ואי")) {
             expect("לאו");
@@ -1846,7 +2280,7 @@ struct Compiler {
             string id=to_string(++serial);
             blocks.push_back({loop?"Lloop"+id:"","Lend"+id,line,false,returned});
             if (loop) target.label("Lloop"+id);
-            number(expr());
+            condition(expr());
             target.branch(false,"Lend"+id);
         } else {
             bool constant=startsConstant();
@@ -1854,7 +2288,7 @@ struct Compiler {
             bool declare=constant || take("יהא");
             // The type may come before the name, as in a parameter.
             Type wanted;
-            if(declare && !constant && pos+1<tokens.size() && tokens[pos+1]!="=") wanted=typeName();
+            if(declare && pos+1<tokens.size() && tokens[pos+1]!="=") wanted=typeName();
             size_t start=pos;
             bool parent=!declare && peek()=="אב"; // only its methods, below
             string name=parent?next():identifier();
@@ -2072,7 +2506,7 @@ struct Compiler {
             if(take("תנאי")) {
                 if(nesting || !owner.empty() || !current.empty() || !contract.empty()) throw runtime_error("תנאי בתוך בלוק");
                 contract=identifier();
-                if(contract==integer || contract==textual || imported.count(contract)) throw runtime_error("שם לא חוקי");
+                if(contract==integer || contract==textual || imported.count(contract) || (contract==complex && imported.count(mathematics))) throw runtime_error("שם לא חוקי");
                 if(shapes.erase(contract)) classes.erase(contract);
                 if(classes.count(contract) || interfaces.count(contract) || functions.count(contract)) throw runtime_error("שם כפול");
                 if(!peek().empty()) throw runtime_error("חתימה לא חוקית");
@@ -2086,7 +2520,7 @@ struct Compiler {
             if(take("מינא")) {
                 if(nesting || !owner.empty() || !current.empty()) throw runtime_error("מינא בתוך בלוק");
                 owner=identifier();
-                if(owner==integer || owner==textual || imported.count(owner)) throw runtime_error("שם לא חוקי");
+                if(owner==integer || owner==textual || imported.count(owner) || (owner==complex && imported.count(mathematics))) throw runtime_error("שם לא חוקי");
                 if(shapes.erase(owner)) classes.erase(owner);
                 if(classes.count(owner) || interfaces.count(owner) || functions.count(owner)) throw runtime_error("שם כפול");
                 auto& fields=classes[owner];

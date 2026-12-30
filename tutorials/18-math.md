@@ -1,7 +1,7 @@
 # 18. Mathematics
 
 **You will learn to** import `חושבנא` ("calculation"), roll dice, and calculate with
-π, √2 and e, although Sugya has only whole numbers.
+π, √2 and e, using whole numbers.
 
 You need: loops from [lesson 4](04-loops.md) and functions from
 [lesson 5](05-functions.md). You can do this lesson any time after those.
@@ -100,7 +100,7 @@ Now try a small number:
 1
 ```
 
-The answer should be 1⅖, but Sugya has only whole numbers, so it was rounded. The
+The answer should be 1⅖, but `אלכסון` gives only whole numbers, so it was rounded. The
 solution is to **use a smaller unit**. Instead of 1 cubit, say 100 hundredths:
 
 ```text
@@ -246,6 +246,8 @@ Asking for something that does not exist, such as the root of a negative number:
 - &lrm;`אקראי(1, 6)` includes both 1 and 6, and `זרע` repeats the same numbers.
 - &lrm;`פאי` is 3 and `אלכסון` is 1⅖, as in the Gemara.
 - For more digits, calculate in a smaller unit.
+- [Lesson 22](22-number-types.md) teaches numbers with fractions, and
+  [lesson 23](23-complex.md) the complex numbers of `חושבנא`.
 
 ## Questions
 

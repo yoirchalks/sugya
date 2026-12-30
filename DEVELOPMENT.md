@@ -315,8 +315,16 @@ The expression compiler uses:
 
 - `target.push()` to save an operand
 - `target.pop()` and related operations to restore one
-- `number()` to reject text in integer-only contexts
+- `number()` to reject text where a number is required
+- `convert()` to change a number to the type that its destination requires
 - `target.runtime()` to call C runtime helpers with correct stack alignment
+
+Every number takes one 64-bit register or slot, whatever its type. Narrow integers
+are sign-extended, a `צף` has its bits in the low half, `עשרוני` counts millionths,
+and `קבוע` counts units of 2^-32. `numericBinary()` emits instructions for the type
+of the operands. Only `*` and `/` of `עשרוני` and `קבוע`, `%` of `צף` and `כפול`,
+and some conversions call the runtime. The `Kind` numbers must match `runtime.c`.
+A value stored without `convert()` would be read with the wrong bits.
 
 The x86-64 backend tracks pending stack values in `depth`. Nested calls and expressions may
 temporarily leave values on the stack. The backend adjusts the stack before

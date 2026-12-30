@@ -501,44 +501,34 @@ static double sine(long long degrees) {
 long long sugya_math_sine(long long degrees,long long radius){return rounded(sine(degrees)*(double)radius);}
 long long sugya_math_cosine(long long degrees,long long radius){return sugya_math_sine(degrees%360+90,radius);}
 
-enum {
-    NUM_SIGNED=1,NUM_UNSIGNED,NUM_SHORT,NUM_LONG,NUM_FLOAT,NUM_DOUBLE,
-    NUM_DECIMAL,NUM_FIXED
-};
-enum { NUM_ADD=0,NUM_SUB,NUM_MUL,NUM_DIV,NUM_MOD,
-       NUM_EQ,NUM_NE,NUM_GT,NUM_LT,NUM_GE,NUM_LE };
+// Typed numbers, with the kinds of sugya.cpp. The compiler emits instructions for
+// most operations, and calls these for the rest. Each value takes 64 bits: a float
+// has its bits in the low half, עשרוני counts millionths, and קבוע counts units of
+// 2^-32. מנינא wraps around on overflow, and every other whole number stops the program.
+enum { NUM_INTEGER=1,NUM_NATURAL,NUM_SHORT,NUM_LONG,NUM_FLOAT,NUM_DOUBLE,NUM_DECIMAL,NUM_FIXED,NUM_INT };
+#define MILLION 1000000LL
+#define FIXED_ONE (1LL<<32)
 
-static long long checked_add(long long a,long long b) {
-    long long result=a+b;
-    if((b>0 && result<a)||(b<0 && result>a)) fail("גלישה בחשבון");
-    return result;
+long long sugya_numeric_overflow(long long kind) {
+    static const char *const names[]={"","מנינא","טבעי","קצר","ארוך","צף","כפול","עשרוני","קבוע","שלם"};
+    char message[64];
+    snprintf(message,sizeof message,"גלישה במספר %s",names[kind]);
+    fail(message);
+    return 0;
 }
-static long long checked_sub(long long a,long long b) {
-    if((b==LLONG_MIN && a>=0)||(b>0 && a<LLONG_MIN+b)||(b<0 && a>LLONG_MAX+b))
-        fail("גלישה בחשבון");
-    return a-b;
-}
-
-static long long numeric_integer(long long kind,long long value) {
-    if(kind==NUM_SHORT) {
-        if(value<INT16_MIN || value>INT16_MAX) fail("גלישה במספר קצר");
-        return (short)value;
-    }
-    return value;
-}
-
 static long long float_bits(float value) {
-    long long bits=0;
+    unsigned int bits;
     memcpy(&bits,&value,sizeof value);
     return bits;
 }
 static float float_value(long long bits) {
+    unsigned int low=(unsigned int)bits;
     float value;
-    memcpy(&value,&bits,sizeof value);
+    memcpy(&value,&low,sizeof value);
     return value;
 }
 static long long double_bits(double value) {
-    long long bits=0;
+    long long bits;
     memcpy(&bits,&value,sizeof value);
     return bits;
 }
@@ -547,105 +537,105 @@ static double double_value(long long bits) {
     memcpy(&value,&bits,sizeof value);
     return value;
 }
-
-long long sugya_numeric_binary(long long left,long long right,long long kind,long long op) {
-    if(kind==NUM_FLOAT || kind==NUM_DOUBLE) {
-        double a=kind==NUM_FLOAT?(double)float_value(left):double_value(left);
-        double b=kind==NUM_FLOAT?(double)float_value(right):double_value(right);
-        double result;
-        if(op==NUM_ADD) result=a+b;
-        else if(op==NUM_SUB) result=a-b;
-        else if(op==NUM_MUL) result=a*b;
-        else if(op==NUM_DIV) result=a/b;
-        else if(op==NUM_MOD) result=fmod(a,b);
-        else if(op==NUM_EQ) return a==b;
-        else if(op==NUM_NE) return a!=b;
-        else if(op==NUM_GT) return a>b;
-        else if(op==NUM_LT) return a<b;
-        else if(op==NUM_GE) return a>=b;
-        else if(op==NUM_LE) return a<=b;
-        else fail("פעולת מספר לא מוכרת");
-        return kind==NUM_FLOAT?float_bits((float)result):double_bits(result);
-    }
-    if(kind==NUM_DECIMAL || kind==NUM_FIXED) {
-        const long long scale=1000000;
-        long long result;
-        if(op==NUM_ADD) result=checked_add(left,right);
-        else if(op==NUM_SUB) result=checked_sub(left,right);
-        else if(op==NUM_MUL) {
-            long double product=(long double)left*right/scale;
-            if(product<LLONG_MIN || product>LLONG_MAX) fail("גלישה בחשבון");
-            result=(long long)product;
-        }
-        else if(op==NUM_DIV) {
-            if(!right) fail("חלוקה באפס");
-            long double quotient=(long double)left*scale/right;
-            if(quotient<LLONG_MIN || quotient>LLONG_MAX) fail("גלישה בחשבון");
-            result=(long long)quotient;
-        }
-        else if(op==NUM_MOD) {
-            if(!right) fail("חלוקה באפס");
-            result=left%right;
-        }
-        else if(op==NUM_EQ) return left==right;
-        else if(op==NUM_NE) return left!=right;
-        else if(op==NUM_GT) return left>right;
-        else if(op==NUM_LT) return left<right;
-        else if(op==NUM_GE) return left>=right;
-        else if(op==NUM_LE) return left<=right;
-        else fail("פעולת מספר לא מוכרת");
-        return result;
-    }
-    if(op==NUM_EQ) return left==right;
-    if(op==NUM_NE) return left!=right;
-    if(op==NUM_GT) return left>right;
-    if(op==NUM_LT) return left<right;
-    if(op==NUM_GE) return left>=right;
-    if(op==NUM_LE) return left<=right;
-    if(op==NUM_DIV || op==NUM_MOD) {
-        if(!right) fail("חלוקה באפס");
-        if(left==LLONG_MIN && right==-1) fail("גלישה בחשבון");
-    }
-    long long result;
-    if(op==NUM_ADD) result=checked_add(left,right);
-    else if(op==NUM_SUB) result=checked_sub(left,right);
-    else if(op==NUM_MUL) result=multiply(left,right);
-    else if(op==NUM_DIV) result=left/right;
-    else if(op==NUM_MOD) result=left%right;
-    else fail("פעולת מספר לא מוכרת");
-    return numeric_integer(kind,result);
+static unsigned long long magnitude(long long value) {
+    return value<0?0-(unsigned long long)value:(unsigned long long)value;
 }
-
-long long sugya_numeric_unary(long long value,long long kind,long long op) {
-    if(kind==NUM_FLOAT || kind==NUM_DOUBLE) {
-        double result=-(kind==NUM_FLOAT?(double)float_value(value):double_value(value));
-        return kind==NUM_FLOAT?float_bits((float)result):double_bits(result);
+// a*b/c with a 128-bit product, to the nearest integer with halves away from zero.
+static long long scale(long long a,long long b,long long c,long long kind) {
+    unsigned long long x=magnitude(a),y=magnitude(b),d=magnitude(c);
+    unsigned long long x0=x&0xffffffff,x1=x>>32,y0=y&0xffffffff,y1=y>>32;
+    unsigned long long low=x0*y0,middle=x1*y0+(low>>32),cross=x0*y1+(middle&0xffffffff);
+    unsigned long long high=x1*y1+(middle>>32)+(cross>>32);
+    int negative=(a<0)^(b<0)^(c<0);
+    low=(cross<<32)|(low&0xffffffff);
+    if(high>=d) return sugya_numeric_overflow(kind);
+    unsigned long long quotient=0;
+    for(int i=63;i>=0;--i) {
+        unsigned long long carry=high>>63;
+        high=high<<1|(low>>i&1);
+        if(carry || high>=d) { high-=d; quotient|=1ULL<<i; }
     }
-    if(op==0) return numeric_integer(kind,-value);
-    fail("פעולת מספר לא מוכרת");
-    return 0;
+    unsigned long long limit=(unsigned long long)LLONG_MAX+(unsigned long long)negative;
+    if(quotient>limit || (high>=d-high && quotient++==limit)) return sugya_numeric_overflow(kind);
+    return (long long)(negative?0-quotient:quotient);
+}
+// The operators without instructions of their own: 0 is *, 1 is / and 2 is %.
+long long sugya_numeric_binary(long long left,long long right,long long kind,long long op) {
+    if(kind==NUM_FLOAT) return float_bits(fmodf(float_value(left),float_value(right)));
+    if(kind==NUM_DOUBLE) return double_bits(fmod(double_value(left),double_value(right)));
+    long long one=kind==NUM_DECIMAL?MILLION:FIXED_ONE;
+    if(op==0) return scale(left,right,one,kind);
+    if(!right) fail("חלוקה באפס");
+    return scale(left,one,right,kind);
 }
 long long sugya_numeric_convert(long long value,long long from,long long to) {
-    double floatingValue;
-    if(from==NUM_FLOAT) floatingValue=float_value(value);
-    else if(from==NUM_DOUBLE) floatingValue=double_value(value);
-    else floatingValue=(double)value;
-    if(to==NUM_FLOAT) return float_bits((float)floatingValue);
-    if(to==NUM_DOUBLE) return double_bits(floatingValue);
-    if(to==NUM_DECIMAL || to==NUM_FIXED) return (long long)(floatingValue*1000000);
-    return numeric_integer(to,value);
+    int floating=from==NUM_FLOAT || from==NUM_DOUBLE;
+    double real=from==NUM_FLOAT?(double)float_value(value):from==NUM_DOUBLE?double_value(value):0;
+    long long one=from==NUM_DECIMAL?MILLION:from==NUM_FIXED?FIXED_ONE:1;
+    if(to==NUM_FLOAT || to==NUM_DOUBLE) {
+        if(to==NUM_FLOAT && from==NUM_NATURAL) return float_bits((float)(unsigned long long)value);
+        if(!floating) real=from==NUM_NATURAL?(double)(unsigned long long)value:(double)value/(double)one;
+        return to==NUM_FLOAT?float_bits((float)real):double_bits(real);
+    }
+    if(to==NUM_DECIMAL || to==NUM_FIXED) {
+        long long target=to==NUM_DECIMAL?MILLION:FIXED_ONE;
+        if(floating) {
+            real=round(real*(double)target);
+            if(!(real>=-9223372036854775808.0 && real<9223372036854775808.0)) return sugya_numeric_overflow(to);
+            return (long long)real;
+        }
+        if(from==NUM_NATURAL && value<0) return sugya_numeric_overflow(to);
+        return scale(value,target,one,to);
+    }
+    // To a whole number, dropping any fraction.
+    if(floating) {
+        real=trunc(real);
+        if(to==NUM_NATURAL) {
+            if(!(real>=0 && real<18446744073709551616.0)) return sugya_numeric_overflow(to);
+            return (long long)(unsigned long long)real;
+        }
+        if(!(real>=-9223372036854775808.0 && real<9223372036854775808.0)) return sugya_numeric_overflow(to);
+        value=(long long)real;
+    } else value/=one;
+    if((value<0 && (from==NUM_NATURAL)!=(to==NUM_NATURAL)) ||
+       (to==NUM_SHORT && (value<-32768 || value>32767)) ||
+       (to==NUM_INT && (value<-2147483647-1 || value>2147483647))) return sugya_numeric_overflow(to);
+    return value;
 }
-long long sugya_numeric_truth(long long value,long long kind) {
-    if(kind==NUM_FLOAT) return float_value(value)!=0;
-    if(kind==NUM_DOUBLE) return double_value(value)!=0;
-    return value!=0;
+// A fraction of the given number of digits, without zeros at its end.
+static void write_fraction(char *out,size_t size,int negative,unsigned long long whole,unsigned long long fraction,int digits) {
+    int n=snprintf(out,size,"%s%llu",negative?"-":"",whole);
+    if(!fraction) return;
+    n+=snprintf(out+n,size-(size_t)n,".%0*llu",digits,fraction);
+    while(out[n-1]=='0') out[--n]=0;
+}
+static void write_number(char *out,size_t size,long long value,long long kind) {
+    unsigned long long size_of=magnitude(value);
+    if(kind==NUM_FLOAT || kind==NUM_DOUBLE) {
+        // Enough digits to read back as the same value. %g drops zeros at the end.
+        double real=kind==NUM_FLOAT?(double)float_value(value):double_value(value);
+        for(int digits=kind==NUM_FLOAT?6:15;digits<=17;++digits) {
+            snprintf(out,size,"%.*g",digits,real);
+            if(kind==NUM_FLOAT?strtof(out,NULL)==(float)real:strtod(out,NULL)==real) break;
+        }
+    } else if(kind==NUM_DECIMAL) write_fraction(out,size,value<0,size_of/MILLION,size_of%MILLION,6);
+    else if(kind==NUM_FIXED) {
+        // Nine digits tell apart all values, up to the last bit.
+        unsigned long long whole=size_of>>32,fraction=((size_of&0xffffffff)*1000000000+(1ULL<<31))>>32;
+        if(fraction==1000000000) { ++whole; fraction=0; }
+        write_fraction(out,size,value<0 && (whole || fraction),whole,fraction,9);
+    } else if(kind==NUM_NATURAL) snprintf(out,size,"%llu",(unsigned long long)value);
+    else snprintf(out,size,"%lld",value);
+}
+Value *sugya_numeric_text(long long value,long long kind) {
+    char text[64];
+    write_number(text,sizeof text,value,kind);
+    return sugya_copy(text);
 }
 void sugya_print_numeric(long long value,long long kind) {
-    if(kind==NUM_FLOAT) printf("%g\n",(double)float_value(value));
-    else if(kind==NUM_DOUBLE) printf("%.17g\n",double_value(value));
-    else if(kind==NUM_DECIMAL || kind==NUM_FIXED)
-        printf("%lld.%06lld\n",value/1000000,value<0?-value%1000000:value%1000000);
-    else printf("%lld\n",value);
+    char text[64];
+    write_number(text,sizeof text,value,kind);
+    puts(text);
 }
 
 static Value *complex_value(double real,double imaginary) {
@@ -657,32 +647,35 @@ static Value *complex_value(double real,double imaginary) {
 Value *sugya_math_complex(long long real,long long imaginary) {
     return complex_value(double_value(real),double_value(imaginary));
 }
-long long sugya_math_complex_real(Value *value) {
-    return value->fields[0];
+// These consume their arguments, as the other functions do.
+static long long complex_part(Value *value,int part) {
+    long long bits=value->fields[part];
+    sugya_release(value);
+    return bits;
 }
-long long sugya_math_complex_imaginary(Value *value) {
-    return value->fields[1];
-}
-Value *sugya_math_complex_add(Value *a,Value *b) {
-    return complex_value(double_value(a->fields[0])+double_value(b->fields[0]),
-                          double_value(a->fields[1])+double_value(b->fields[1]));
-}
-Value *sugya_math_complex_subtract(Value *a,Value *b) {
-    return complex_value(double_value(a->fields[0])-double_value(b->fields[0]),
-                          double_value(a->fields[1])-double_value(b->fields[1]));
-}
-Value *sugya_math_complex_multiply(Value *a,Value *b) {
+long long sugya_math_complex_real(Value *value){return complex_part(value,0);}
+long long sugya_math_complex_imaginary(Value *value){return complex_part(value,1);}
+static Value *complex_operation(Value *a,Value *b,char op) {
     double ar=double_value(a->fields[0]),ai=double_value(a->fields[1]);
     double br=double_value(b->fields[0]),bi=double_value(b->fields[1]);
-    return complex_value(ar*br-ai*bi,ar*bi+ai*br);
+    sugya_release(a);
+    sugya_release(b);
+    if(op=='+') return complex_value(ar+br,ai+bi);
+    if(op=='-') return complex_value(ar-br,ai-bi);
+    if(op=='*') return complex_value(ar*br-ai*bi,ar*bi+ai*br);
+    if(br==0 && bi==0) fail("חלוקה במרוכב אפס");
+    // Divide by the larger part first, so that its square cannot overflow.
+    if(fabs(br)>=fabs(bi)) {
+        double ratio=bi/br,denominator=br+bi*ratio;
+        return complex_value((ar+ai*ratio)/denominator,(ai-ar*ratio)/denominator);
+    }
+    double ratio=br/bi,denominator=br*ratio+bi;
+    return complex_value((ar*ratio+ai)/denominator,(ai*ratio-ar)/denominator);
 }
-Value *sugya_math_complex_divide(Value *a,Value *b) {
-    double ar=double_value(a->fields[0]),ai=double_value(a->fields[1]);
-    double br=double_value(b->fields[0]),bi=double_value(b->fields[1]);
-    double denominator=br*br+bi*bi;
-    if(!denominator) fail("חלוקה במרוכב אפס");
-    return complex_value((ar*br+ai*bi)/denominator,(ai*br-ar*bi)/denominator);
-}
+Value *sugya_math_complex_add(Value *a,Value *b){return complex_operation(a,b,'+');}
+Value *sugya_math_complex_subtract(Value *a,Value *b){return complex_operation(a,b,'-');}
+Value *sugya_math_complex_multiply(Value *a,Value *b){return complex_operation(a,b,'*');}
+Value *sugya_math_complex_divide(Value *a,Value *b){return complex_operation(a,b,'/');}
 
 void sugya_print(Value *v){utf8_console();puts(data(v));sugya_release(v);}
 

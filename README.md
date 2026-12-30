@@ -212,6 +212,38 @@ Number words from zero to ten are:
 
 Decimal digits are also accepted.
 
+### Types of numbers
+
+A number without a declared type is a `מנינא`, or a `כפול` if it has a decimal
+point. Write another type before the name of a variable, constant, parameter or
+field, before the name of a function that returns it, or after `סדרא`:
+
+```text
+יהא עשרוני מחיר ליהוי 19.90
+קבוע צף יחס ליהוי 0.5
+```
+
+| Type | Values |
+|---|---|
+| `מנינא` | 64-bit integer, which wraps around on overflow |
+| `קצר` | 16-bit integer |
+| `שלם` | 32-bit integer |
+| `ארוך` | 64-bit integer |
+| `טבעי` | 64-bit integer from 0 to 18446744073709551615 |
+| `צף` | 32-bit floating point |
+| `כפול` | 64-bit floating point |
+| `עשרוני` | exact decimal with 6 digits after the point, up to about 9.2 trillion |
+| `קבוע` | binary fixed point, with 32 bits on each side of the point |
+
+Overflow stops the program in every type except `מנינא`, `צף` and `כפול`. These
+words are not reserved, so `יהא כפול ליהוי 3` still creates a variable named `כפול`.
+
+Types can be mixed. A number written in the program takes the type of the other
+operand if it fits. Otherwise the result has the wider type, in this order: `כפול`,
+`צף`, `עשרוני`, `קבוע`, `טבעי`, `ארוך`, `מנינא`, `שלם`, `קצר`. A negative number
+cannot meet a `טבעי`, even in a comparison. Assigning to a whole number drops the
+fraction. A position in an array or text must be a whole number.
+
 ### Text
 
 Text uses double quotes:

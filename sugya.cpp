@@ -540,11 +540,18 @@ struct Compiler {
     vector<Block> blocks;
     ostringstream literals;
 
-    // A type is מנינא, מילתא, a class name, or סדרא followed by one of these.
-    // All but מנינא are counted references.
+    // A type is a number, מילתא, a class name, or סדרא followed by one of these.
+    // Only text, objects and arrays are counted references.
     using Type=string;
     struct Method { string runtime; vector<Type> args; Type returns; };
     const Type integer="מנינא", textual="מילתא";
+    const Type signedInteger="שלם", unsignedInteger="טבעי", shortInteger="קצר",
+        longInteger="ארוך", floating="צף", doubleFloating="כפול",
+        decimal="עשרוני", fixedPoint="קבוע";
+    const set<Type> numericTypes={
+        integer,signedInteger,unsignedInteger,shortInteger,longInteger,
+        floating,doubleFloating,decimal,fixedPoint
+    };
     const Type arrayPrefix="סדרא ";
     // Built-in objects, whose names exist only in a file that imports them. There
     // is one of each, so the value itself is empty.
@@ -554,17 +561,19 @@ struct Compiler {
     // Built-in classes that come with the window. A program may define its own
     // class or function with the same name instead.
     set<Type> shapes;
-    bool managed(const Type& t) { return t!=integer; }
+    bool numeric(const Type& t) { return numericTypes.count(t); }
+    bool managed(const Type& t) { return !numeric(t); }
     bool isArray(const Type& t) { return t.rfind(arrayPrefix,0)==0; }
     // The element type of an array, or the type itself.
     Type element(const Type& t) { return isArray(t)?t.substr(arrayPrefix.size()):t; }
     bool known(const Type& t) {
         Type base=element(t);
-        return base==integer || base==textual || classes.count(base) || interfaces.count(base) || imported.count(base);
+        return numeric(base) || base==textual || classes.count(base) ||
+            interfaces.count(base) || imported.count(base);
     }
     // Objects and arrays cannot be printed or joined.
     void plain(const Type& t,string error) {
-        if(t!=integer && t!=textual) throw runtime_error(error+t);
+        if(!numeric(t) && t!=textual) throw runtime_error(error+t);
     }
     Type typeName() {
         string name=next();
@@ -597,6 +606,7 @@ struct Compiler {
     // Whether a value of one type may be used where another is required. Arrays
     // must match exactly, since a subclass array cannot accept a parent object.
     bool fits(Type actual,const Type& required) {
+        if(numeric(actual) && numeric(required)) return true;
         for(;!actual.empty();actual=parentOf(actual)) {
             if(actual==required) return true;
             auto found=declared.find(actual);
@@ -1134,7 +1144,8 @@ struct Compiler {
     string identifier() {
         string name=next();
         unsigned char c=name[0];
-        if (!(isalpha(c)||c=='_'||c>=128) || name=="יהא" || name=="הדרן" ||
+        if (!(isalpha(c)||c=='_'||c>=128) || numericTypes.count(name) ||
+            name=="יהא" || name=="הדרן" ||
             name=="תא" || name=="כל" || name=="אי" || name=="מהלך" || name=="אמר" || name=="הדר" || name=="ואי" || name=="פוק" || name=="זיל" || name=="אין" || name=="לאו" || name=="בעי" || name=="צרף" || name=="מינא" || name=="סדרא" || name=="תולדת" || name=="אב" || name=="צניעא" || name=="תנאי" || name=="מקיים")
             throw runtime_error("שם לא חוקי");
         return name;
@@ -1242,7 +1253,7 @@ struct Compiler {
     }
     // Every expression leaves its value as the result. Save left operands on the stack.
     void number(const Type& type) {
-        if (type!=integer) throw runtime_error("ציפיתי למנינא וקיבלתי "+type);
+        if (!numeric(type)) throw runtime_error("ציפיתי למספר וקיבלתי "+type);
     }
     bool constructing() { return owners.count(current) && current==owners.at(current)+".בנה"; }
     bool borrowed(string name) { return name=="דידי" && owners.count(current); }
@@ -1518,6 +1529,8 @@ struct Compiler {
             bool declare=constant || take("יהא");
             size_t start=pos;
             bool parent=!declare && peek()=="אב"; // only its methods, below
+            Type declaredType=integer;
+            if(declare && numericTypes.count(peek())) declaredType=next();
             string name=parent?next():identifier();
             vector<string> path;
             if(!declare) while(take(".")) path.push_back(identifier());
@@ -1557,6 +1570,9 @@ struct Compiler {
                 if (!blocks.empty()) throw runtime_error("יש להכריז על משתנים מחוץ לבלוק");
                 if ((classes.count(name) && !shapes.count(name)) || interfaces.count(name) || slots.count(name) || imported.count(name)) throw runtime_error("משתנה כבר קיים");
                 Type type=expr();
+                if(!fits(type,declaredType))
+                    throw runtime_error("אין להשים "+type+" במקום "+declaredType);
+                type=declaredType;
                 types[name]=type;
                 if(constant) fixed.insert(name);
                 int offset=8*(slots.size()+1);

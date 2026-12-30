@@ -31,6 +31,7 @@ ARM64 code on macOS, Linux and Windows (x86-64 only on Windows).
 - [Classes and Objects](Classes-and-Objects): constructors, inheritance, private members, interfaces, empty references
 - [Arrays and Maps](Arrays-and-Maps)
 - [Programs of Several Files](Programs-of-Several-Files)
+- [Packages](Packages)
 
 ## Built-in modules
 

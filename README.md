@@ -1087,6 +1087,67 @@ error in an imported file names it: `קשיא בקובץ library/words.sugya ב�
 
 See [examples/import.sugya](examples/import.sugya).
 
+### Packages
+
+A package is Sugya code that others can use. Packages need Git, and the commands
+work on macOS and Linux. In the folder of your project:
+
+```sh
+sugya search
+sugya add words
+```
+
+Then import it by name, from any file of the project:
+
+```text
+אייתי "@words"
+```
+
+This reads `main.sugya` of the package. `אייתי "@words/more/lists.sugya"` reads
+another file of it. As with every import, two files cannot declare the same name, so
+two packages that declare the same name cannot be used together.
+
+| Command | Purpose |
+|---|---|
+| `init [name]` | create `sugya.package`; `add` also does this if there is none |
+| `add name`, `add name@1.2.0` | add the newest version, or the given one |
+| `add ../words` | use a folder on this computer, with every change you make to it |
+| `remove name` | remove a package |
+| `install` | install everything that `sugya.package` lists |
+| `update [name]` | use newer versions with the same first number |
+| `search [text]` | list the packages of the registry |
+| `publish` | add your package to the registry |
+
+`sugya.package` lists what the project needs:
+
+```text
+package shop
+version 0.1.0
+require words 1.2.0
+```
+
+A package may need others. If several ask for the same package, the highest version
+that was asked for is used. Versions with different first numbers do not fit together.
+
+Keep `sugya.package` and `sugya.lock` in version control. The lock file records the
+exact commit of every package, so that everyone gets the same code. The packages
+themselves go to `sugya_packages`, which Git ignores.
+
+A package runs with the same rights as the rest of your program. The registry does not
+check what the code does, so add only packages that you trust.
+
+#### Publish a package
+
+A package is a public Git repository with `main.sugya` and `sugya.package` in its top
+folder. `main.sugya` contains only declarations, like every imported file.
+
+1. Set `version` in `sugya.package`. A published version never changes.
+2. Commit and push.
+3. Run `sugya publish`.
+
+`publish` downloads and compiles the package as others would, and then adds it to the
+registry. If you cannot write to the registry, it shows the line to propose instead.
+
 ## 9. Use the launcher
 
 ```sh
@@ -1100,6 +1161,7 @@ See [examples/import.sugya](examples/import.sugya).
 | `asm file.sugya` | print the generated assembly |
 | `check file.sugya...` | report errors in one or more files without running them |
 | `new file.sugya` | create a starter program |
+| `init`, `add`, `remove`, `install`, `update`, `search`, `publish` | manage [packages](#packages) |
 | `help`, `version` | show help or the version |
 
 `sugya.cmd` on Windows currently supports only `run`, `build`, `asm` and `-O`.
@@ -1284,6 +1346,7 @@ and final frees.
 | `window.c`, `window.h` | The `כוותא` window: components, layout and input |
 | `window_mac.m`, `window_linux.c`, `window_windows.cpp` | Drawing and events on each system |
 | `sugya` | Command-line interface for macOS and Linux |
+| `package.sh` | Package manager, run by `sugya` |
 | `sugya.cmd` | Native Windows launcher using `cl` and `ml64` |
 | `test.sh` | Regression test suite |
 | `test-cli.sh` | Tests for the `sugya` command |

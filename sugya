@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-version=0.7.2
+version=0.8.0
 # The VS Code extension recognizes the launcher by "build|run|asm" in this line.
 usage='Usage: sugya build|run|asm|check|new file.sugya [options]'
 
@@ -19,6 +19,15 @@ Commands:
   help                  Show this help
   version               Show the version
 
+Packages:
+  init [NAME]           Create sugya.package, which lists what a project needs
+  add NAME[@VERSION]    Add a package from the registry, or a folder such as ../words
+  remove NAME...        Remove a package
+  install               Install what sugya.package lists
+  update [NAME...]      Use newer versions with the same first number
+  search [TEXT]         List the packages of the registry
+  publish               Add this package to the registry
+
 "sugya file.sugya" is short for "sugya run file.sugya".
 
 Options:
@@ -31,6 +40,7 @@ Options:
 
 Environment:
   SUGYA_ARCH            Default for --arch
+  SUGYA_REGISTRY        Git address of another package registry
   SUGYA_TRACE=1         Print reference counting to stderr while running
   SUGYA_WINDOW_SCRIPT   Events for a window program to run without a window
 END
@@ -47,6 +57,7 @@ home=$(CDPATH= cd "$(dirname "$self")" && pwd -P)
 [ "$#" -gt 0 ] || misuse "Expected a command"
 case $1 in
     run|build|asm|check|new) mode=$1; shift;;
+    init|add|remove|install|update|search|publish) exec sh "$home/package.sh" "$@";;
     help|-h|--help) show_help; exit;;
     version|-V|--version) echo "sugya $version"; exit;;
     *.sugya) mode=run;;

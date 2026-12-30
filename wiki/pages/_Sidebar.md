@@ -11,6 +11,7 @@
 - [Classes and Objects](Classes-and-Objects)
 - [Arrays and Maps](Arrays-and-Maps)
 - [Several Files](Programs-of-Several-Files)
+- [Packages](Packages)
 - [Vocabulary](Vocabulary)
 
 **Modules**

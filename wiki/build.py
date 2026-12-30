@@ -27,6 +27,7 @@ PAGES = {
         'Empty references and circles', 'Current object limitations'])],
     'Arrays-and-Maps': [(README, ['Arrays', 'Maps'])],
     'Programs-of-Several-Files': [(README, ['Programs of several files'])],
+    'Packages': [(README, ['Packages'])],
     'Command-Line': [(README, ['Use the launcher'])],
     'VS-Code-Extension': [(EXTENSION, ['Sugya VS Code Extension'])],
     'Debugging': [(README, ['Debug a program']), (GUIDE, ['Trace mode'])],

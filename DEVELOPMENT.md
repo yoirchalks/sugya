@@ -192,6 +192,28 @@ keep that text. Test launcher changes with `sh test-cli.sh`.
 The launcher caches a compiled `sugya.cpp` executable in `.sugyac-<system>-<host>`.
 `SUGYA_ARCH` selects the output architecture and defaults to the host.
 
+### Package manager
+
+`sugya` passes the package commands to `package.sh`. The registry is a Git repository
+without a server. Its file `packages/NAME` has a line for each version:
+
+```text
+1.0.0 https://github.com/owner/words.git 0123456789abcdef0123456789abcdef01234567
+```
+
+Git checks that a download is the commit that the line names. Lines are only added,
+never changed. Whoever accepts changes to the registry decides who may use a name.
+
+`resolve()` reads what is needed into a temporary folder, and `install_chosen()` puts it
+in place, so a failure before that leaves the project as it was. Names from downloaded
+files become folders, so `check_name()` must accept each one first. Nothing in a package
+is executed during installation.
+
+`importedPath()` in the compiler finds `"@NAME"` in the closest `sugya_packages` folder
+above the file. A package uses the packages of the project that installed it.
+
+`SUGYA_REGISTRY` selects another registry. `test-cli.sh` uses one in a local folder.
+
 ### Tests
 
 `test.sh` compiles the compiler, generates temporary programs, links them,
@@ -852,7 +874,7 @@ Update this list when a change removes a limitation or adds one.
 ### Limitations of the tools
 
 - ARM64 Windows is not supported.
-- `sugya.cmd` on Windows supports only `run`, `build`, `asm` and `-O`.
+- `sugya.cmd` on Windows supports only `run`, `build`, `asm` and `-O`. It has no package manager.
 
 ### Limitations of the compiler
 

@@ -2704,6 +2704,28 @@ struct Compiler {
     static bool importsFile(const vector<string>& row) {
         return row.size()>1 && row[0]=="אייתי" && row[1][0]=='"';
     }
+    // "@NAME" is main.sugya of an installed package, and "@NAME/FILE" another file of it.
+    static filesystem::path importedPath(const filesystem::path& from,const string& name) {
+        if(name[0]!='@') return (from.parent_path()/filesystem::u8path(name)).lexically_normal();
+        const filesystem::path installed="sugya_packages";
+        size_t slash=name.find('/');
+        string package=name.substr(1,slash==string::npos?slash:slash-1);
+        if(package.empty() || package[0]=='.') throw runtime_error("שם חבילה לא חוקי "+name);
+        // Look in the folders above. A package uses the packages of the project that
+        // installed it, so start from that project.
+        filesystem::path folder;
+        for(const auto& part:filesystem::absolute(from).lexically_normal().parent_path()) {
+            if(part==installed) break;
+            folder/=part;
+        }
+        for(;;folder=folder.parent_path()) {
+            auto found=folder/installed/filesystem::u8path(package);
+            if(filesystem::is_directory(found))
+                return (found/filesystem::u8path(slash==string::npos?"main.sugya":name.substr(slash+1))).lexically_normal();
+            if(folder==folder.parent_path()) break;
+        }
+        throw runtime_error("חבילה "+package+" לא מותקנת. להתקנה: sugya install");
+    }
     // Read a file into rows, after the rows of the files that it imports. Each file
     // is read once, even if several others import it.
     void read(const filesystem::path& path,vector<Row>& rows) {
@@ -2750,7 +2772,7 @@ struct Compiler {
         sources[source].braces=braces;
         for(auto& row:own) if(importsFile(row.second)) {
             line=row.first;
-            read((path.parent_path()/filesystem::u8path(row.second[1].substr(1))).lexically_normal(),rows);
+            read(importedPath(path,row.second[1].substr(1)),rows);
         }
         rows.insert(rows.end(),own.begin(),own.end());
     }

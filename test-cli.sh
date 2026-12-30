@@ -128,6 +128,7 @@ package() {
     git init -q "$1"
     git -C "$1" remote add origin "file://$d/$1.git"
     printf 'אייתי "main.sugya"\n' > "$1/test.sugya"
+    printf 'Use it with אייתי "@%s"\n' "$1" > "$1/README.md"
 }
 # release NAME VERSION [LINE...]: commit, push and publish
 release() {
@@ -169,6 +170,7 @@ same "$PWD/sugya.package" sugya init app
 rejects 'already exists' init
 sugya add מילים@1.0.0 > out
 grep -q '^Installed מילים 1.0.0$' out || die 'add'
+grep -qxF "How to use it: $PWD/sugya_packages/מילים/README.md" out || die 'add README'
 printf 'אייתי "@מילים"\nתא שמע(ברכה())\n' > src/main.sugya
 same אחד sugya run src/main.sugya
 # The highest version that is asked for wins, and the folder below finds the project.
@@ -328,6 +330,12 @@ attempt() {
     git -C tested add -A; git -C tested commit -q -m Try; git -C tested push -q origin HEAD
     (cd tested && rejects "$1" publish)
 }
+git -C tested add -A
+git -C tested mv README.md readme.md
+attempt 'has no README.md'
+git -C tested mv readme.md README.md; echo 'It is good' > tested/README.md
+attempt 'needs an example'
+echo 'אייתי "@tested"' > tested/README.md
 rm tested/test.sugya
 attempt 'has no test.sugya'
 printf 'תא שמע(1 / 0)\n' > tested/test.sugya

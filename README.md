@@ -1189,23 +1189,26 @@ finish. Allow only what you trust.
 
 #### Publish a package
 
-A package is a public Git repository with `main.sugya` and `sugya.package` in its top
-folder. `main.sugya` contains only declarations, like every imported file.
+A package is a public Git repository with `main.sugya`, `sugya.package`, `test.sugya` and
+`README.md` in its top folder. `main.sugya` contains only declarations, like every imported file.
 
 1. Write `test.sugya`, a program that imports `"main.sugya"` and stops with an error, for
    example with `עלמא.סיים(1)`, if something is wrong.
-2. If the package or its test needs permissions, list them in `sugya.package`:
+2. Write `README.md`, which explains to people what the package does and how to use it,
+   with an example that imports it: `אייתי "@name"`.
+3. If the package or its test needs permissions, list them in `sugya.package`:
    `uses files network world`.
-3. For a new version, run `sugya bump`: `bug` for a correction (1.2.3 to 1.2.4), `minor`
+4. For a new version, run `sugya bump`: `bug` for a correction (1.2.3 to 1.2.4), `minor`
    for an addition (1.3.0), and `major` for a change that can break programs (2.0.0).
-4. Commit and push.
-5. Run `sugya publish`.
+5. Commit and push.
+6. Run `sugya publish`.
 
 A published version never changes, and stays available. `publish` downloads the package
 as others would, and accepts it only if:
 
 - every `.sugya` file compiles
 - it uses only the permissions that it lists
+- `README.md` exists and has an example that imports the package
 - `test.sugya` succeeds, within 10 seconds of processor time
 - no invisible characters make the code look different from what it does
 

@@ -4,8 +4,7 @@ This document describes how to safely extend Sugya 0.7.2. It is intended for
 future contributors and for continuing development after the current
 compiler/runtime split has been established.
 
-The historical language reference remains in [Classic.md](Classic.md). The
-current language, object, string, and build behavior is described in
+The current language, object, string, and build behavior is described in
 [README.md](README.md).
 
 ## 1. Development goals
@@ -57,7 +56,7 @@ behavior is explicitly described elsewhere in this guide.
 | Multiple classes | ✅ | More than one class can be declared in one program. |
 | Multiple independent instances | ✅ | Separate constructor calls allocate separate objects. |
 | Objects as properties | ✅ | Chained access such as `א.בית.עיר` is supported. |
-| Arrays | ✅ | Built-in growable `סדרא` of integers, text or objects. |
+| Arrays | ✅ | Built-in growable `סדרא` of any type. |
 | Nested arrays | ✅ | An array may hold arrays or maps, to any depth. |
 | Maps | ✅ | Built-in `מילון` from integers or text to any type. |
 | Objects as function arguments | ✅ | Parameters may be typed as text or a class. |
@@ -742,9 +741,6 @@ OPT=-O sh test.sh
 
 Update `README.md` for current language behavior.
 
-Update `Classic.md` only when a historical syntax reference is intentionally
-changed.
-
 Update this guide when architecture or contributor workflow changes.
 
 ## 10. Adding a runtime operation
@@ -808,24 +804,35 @@ the fields.
 
 ## 12. Known limitations
 
-The current implementation intentionally does not support:
+Update this list when a change removes a limitation or adds one.
 
-- more than one parent class
-- a separate intermediate representation
-- general optimization or register allocation
-- thread-safe reference counting
-- more than one window, or redrawing while the user drags its edge on macOS and Windows
-- composed input in windows, such as dead keys on macOS
+### Limitations of the language
 
-The current implementation also has constraints that should be considered
-before broad refactoring:
+- A class has one parent, but can implement several interfaces.
+- Numbers are integers only.
+- Each statement, and each array literal, must fit on one line.
+- Functions and classes cannot be declared inside a block.
+- A function has at most six parameters. A method has at most five, since `דידי` counts as one.
+- A class has at most 30 fields.
+- Arrays and maps cannot be printed, joined to text or compared.
 
-- one statement per source line
-- one source line per lexical statement
-- a maximum of 30 class fields
-- a maximum of six function parameters, including `דידי`
-- a fixed `Value` layout
-- fixed System V x86-64, ARM64, and Microsoft x64 calling conventions
+### Limitations of windows
+
+- A program has one window.
+- On macOS and Windows, the window is not redrawn while the user drags its edge.
+- Composed input, such as dead keys on macOS, is not supported.
+
+### Limitations of the tools
+
+- ARM64 Windows is not supported.
+- `sugya.cmd` on Windows supports only `run`, `build`, `asm` and `-O`.
+
+### Limitations of the compiler
+
+- There is no separate intermediate representation.
+- Optimization is limited to small rewrites of the assembly. There is no register allocation.
+- Reference counting is not safe for use from several threads.
+- The `Value` layout and the calling conventions are fixed.
 
 These limitations can be removed, but each removal should be treated as a
 design change rather than a local patch.

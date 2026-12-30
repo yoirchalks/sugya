@@ -280,6 +280,14 @@ Print the rest of a line literally with:
 תא שמע מילתא This text is printed as written
 ```
 
+### Comments
+
+&lrm;`פירושא` starts a comment, which continues to the end of the line:
+
+```text
+פירושא this line is ignored
+```
+
 ### Input
 
 Read a signed integer with `בעי()`:
@@ -657,12 +665,12 @@ need not match the field list:
 ```text
 מינא נקודה(מנינא x, מנינא y) {
     בנה(מנינא א, מנינא ב) {
-        דידי.x = א * 2
-        דידי.y = ב * 3
+        דידי.x ליהוי א זימני 2
+        דידי.y ליהוי ב זימני 3
     }
 }
 
-יהא פ = נקודה(4, 5)
+יהא פ ליהוי נקודה(4, 5)
 ```
 
 When `בנה` is absent, the positional constructor generated from the fields is

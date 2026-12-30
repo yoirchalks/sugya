@@ -21,8 +21,8 @@ link() {
         ml64 -nologo -c -Fo "$3.obj" "$2" >&2
         cl -nologo "-Fe$3.exe" "$3.obj" "$d/runtime.obj" >&2
     elif [ "$(uname -s)" = Darwin ]; then
-        # Compile each C file only once for an architecture.
-        [ -f "$d/runtime-$1.o" ] || cc -arch "$1" -c runtime.c -o "$d/runtime-$1.o"
+        # Compile each C file only once for an architecture, as the launcher does.
+        [ -f "$d/runtime-$1.o" ] || cc -O2 -ffp-contract=off -arch "$1" -c runtime.c -o "$d/runtime-$1.o"
         if grep -q sugya_window_ "$2"; then
             if [ ! -f "$d/window_mac-$1.o" ]; then
                 cc -arch "$1" -c window.c -o "$d/window-$1.o"
@@ -32,7 +32,7 @@ link() {
                 -framework Cocoa -framework QuartzCore -o "$3"
         else cc -arch "$1" "$2" "$d/runtime-$1.o" -o "$3"; fi
     else
-        [ -f "$d/runtime.o" ] || cc -c runtime.c -o "$d/runtime.o"
+        [ -f "$d/runtime.o" ] || cc -O2 -ffp-contract=off -c runtime.c -o "$d/runtime.o"
         cc "$2" "$d/runtime.o" -o "$3" -lm
     fi
 }

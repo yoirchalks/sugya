@@ -147,8 +147,9 @@ static void each(Value *v,void (*visit)(Value*)) {
         if(bits&1) visit((Value*)v->fields[i]);
 }
 // Only an object field that בנה has not set yet is null, unless it is a דילמא.
+void sugya_field_error(void){fail("שדה ללא ערך");}
 Value *sugya_retain(Value *v) {
-    if(!v) fail("שדה ללא ערך");
+    if(!v) sugya_field_error();
     if(v->refs==SIZE_MAX) abort();
     ++v->refs;
     trace("retain",v);

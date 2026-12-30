@@ -28,6 +28,7 @@ const string prefix = "";
 // on the machine stack, and variables at a byte offset below the frame pointer.
 struct Target {
     ostringstream code;
+    int checks=0; // numbers the labels of requireObject
     virtual ~Target() {}
     void label(string name) { code<<name<<":\n"; }
     virtual string symbol(string name)=0;
@@ -50,7 +51,9 @@ struct Target {
     virtual void load(int offset)=0;
     virtual void loadField(int offset)=0;           // field of the object in the result
     virtual void popField(int offset)=0;            // saved value into a field of the result
-    // Store the result in a variable, or in the field reached through path.
+    virtual void requireObject()=0;                 // stop the program if the result is null
+    // Store the result in a variable, or in the field reached through path, which
+    // stops the program if a field on the way is null.
     // When swapping, the previous value becomes the first argument.
     virtual void store(int offset,const vector<int>& path,bool swap)=0;
     virtual void storeParameter(int i,int offset)=0;
@@ -110,12 +113,25 @@ struct X86: Target {
         popTo("rcx");
         code<<"  mov [rax + "<<offset<<"], rcx\n";
     }
-    void store(int offset,const vector<int>& path,bool swap) override {
+    void require(string object) {
+        string done="Lset"+to_string(++checks);
+        code<<"  test "<<object<<", "<<object<<"\n  jnz "<<done<<"\n";
+        runtime("sugya_field_error");
+        label(done);
+    }
+    void requireObject() override { require("rax"); }
+    // The address of a variable, or of the field reached through path.
+    string walk(int offset,const vector<int>& path) {
         string address=variable(offset);
-        for(int field:path) {
+        for(size_t i=0;i<path.size();++i) {
             code<<"  mov r11, "<<address<<"\n";
-            address="[r11 + "+to_string(field)+"]";
+            if(i) require("r11"); // a variable always has its object
+            address="[r11 + "+to_string(path[i])+"]";
         }
+        return address;
+    }
+    void store(int offset,const vector<int>& path,bool swap) override {
+        string address=walk(offset,path);
         if(swap) code<<"  mov rdi, "<<address<<"\n";
         code<<"  mov "<<address<<", rax\n";
     }
@@ -279,11 +295,7 @@ struct WindowsX86: X86 {
         code<<"  lea rcx, "<<label<<"\n";
     }
     void store(int offset,const vector<int>& path,bool swap) override {
-        string address=variable(offset);
-        for(int field:path) {
-            code<<"  mov r11, "<<address<<"\n";
-            address="[r11 + "+to_string(field)+"]";
-        }
+        string address=walk(offset,path);
         if(swap) code<<"  mov rcx, "<<address<<"\n";
         code<<"  mov "<<address<<", rax\n";
     }
@@ -336,6 +348,7 @@ struct WindowsX86: X86 {
             "EXTERN sugya_print:PROC\n"
             "EXTERN sugya_read:PROC\n"
             "EXTERN sugya_div_error:PROC\n"
+            "EXTERN sugya_field_error:PROC\n"
             "EXTERN sugya_print_number:PROC\n"
             "EXTERN sugya_array:PROC\n"
             "EXTERN sugya_array_of:PROC\n"
@@ -420,11 +433,19 @@ struct Arm64: Target {
         popArgument(1);
         code<<"  str x1, [x0, #"<<offset<<"]\n";
     }
+    void require(string object) {
+        string done="Lset"+to_string(++checks);
+        code<<"  cbnz "<<object<<", "<<done<<"\n";
+        runtime("sugya_field_error");
+        label(done);
+    }
+    void requireObject() override { require("x0"); }
     void store(int offset,const vector<int>& path,bool swap) override {
         string address=variable(offset);
-        for(int field:path) {
+        for(size_t i=0;i<path.size();++i) {
             code<<"  ldr x9, "<<address<<"\n";
-            address="[x9, #"+to_string(field)+"]";
+            if(i) require("x9"); // a variable always has its object
+            address="[x9, #"+to_string(path[i])+"]";
         }
         if(swap) code<<"  ldr x10, "<<address<<"\n";
         code<<"  str x0, "<<address<<"\n";
@@ -1412,7 +1433,6 @@ struct Compiler {
     void number(const Type& type) {
         if (type!=integer) throw runtime_error("ציפיתי למנינא וקיבלתי "+type);
     }
-    bool constructing() { return owners.count(current) && current==owners.at(current)+".בנה"; }
     bool borrowed(string name) { return name=="דידי" && owners.count(current); }
     void cleanup() {
         for (auto& v:types) if (managed(v.second) && !borrowed(v.first)) {
@@ -1644,8 +1664,9 @@ struct Compiler {
                 call=anyCall=true;
             } else {
                 int offset=fieldOffset(type,member);
-                // In בנה this object may not exist yet, which retaining it reports.
-                if(!owned && !variable && constructing()) { retain(); owned=true; }
+                // This object may be a field that בנה has not set yet, also in other
+                // code, since בנה can call a method or pass דידי to a function.
+                if(!owned && !variable) target.requireObject();
                 if(owned) target.push();
                 target.loadField(offset);
                 if(owned) {
@@ -1865,8 +1886,8 @@ struct Compiler {
                 repeated.insert(repeated.begin(),"=");
                 tokens.insert(tokens.begin()+pos,repeated.begin(),repeated.end());
             }
-            // The plain assignment below cannot check what is on the way.
-            bool check=path.size()>1 && constructing();
+            // The plain assignment below cannot check for ליכא on the way.
+            bool check=false;
             if(types.count(name)) {
                 Type type=types.at(name);
                 for(auto& key:path) {

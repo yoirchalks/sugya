@@ -54,6 +54,12 @@ See [Functions](Functions) and [Classes and Objects](Classes-and-Objects).
 | Word | Meaning |
 |---|---|
 | `מנינא` | integer |
+| `קצר`, `שלם`, `ארוך` | integer of 16, 32 or 64 bits |
+| `טבעי` | integer that is not negative |
+| `צף`, `כפול` | floating point of 32 or 64 bits |
+| `עשרוני` | exact decimal |
+| `קבוע` | fixed point, when it stands as a type |
+| `מרוכב` | complex number, with `אייתי חושבנא` |
 | `מילתא` | text |
 | `סדרא` | array, followed by the type of its elements |
 | `מילון` | map, followed by the types of its keys and values |

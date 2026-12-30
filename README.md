@@ -213,6 +213,41 @@ Number words from zero to ten are:
 
 Decimal digits are also accepted.
 
+### Types of numbers
+
+A number without a declared type is a `מנינא`, or a `כפול` if it has a decimal
+point. Write another type before the name of a variable, constant, parameter or
+field, before the name of a function that returns it, or after `סדרא`:
+
+```text
+יהא עשרוני מחיר ליהוי 19.90
+קבוע צף יחס ליהוי 0.5
+```
+
+| Type | Values |
+|---|---|
+| `מנינא` | 64-bit integer, which wraps around on overflow |
+| `קצר` | 16-bit integer |
+| `שלם` | 32-bit integer |
+| `ארוך` | 64-bit integer |
+| `טבעי` | 64-bit integer from 0 to 18446744073709551615 |
+| `צף` | 32-bit floating point |
+| `כפול` | 64-bit floating point |
+| `עשרוני` | exact decimal with 6 digits after the point, up to about 9.2 trillion |
+| `קבוע` | binary fixed point, with 32 bits on each side of the point |
+
+Overflow stops the program in every type except `מנינא`, `צף` and `כפול`. These
+words are not reserved, so `יהא כפול ליהוי 3` still creates a variable named `כפול`.
+
+Types can be mixed. A number written in the program takes the type of the other
+operand if it fits. Otherwise the result has the wider type, in this order: `כפול`,
+`צף`, `עשרוני`, `קבוע`, `טבעי`, `ארוך`, `מנינא`, `שלם`, `קצר`. A negative number
+cannot meet a `טבעי`, even in a comparison. Assigning to a whole number drops the
+fraction. A position in an array or text must be a whole number.
+
+See [examples/22-number-types.sugya](examples/22-number-types.sugya) and
+[tutorial 22](tutorials/22-number-types.md).
+
 ### Text
 
 Text uses double quotes:
@@ -349,7 +384,7 @@ See [examples/files.sugya](examples/files.sugya).
 תא שמע(חושבנא.אקראי(1, 6))
 ```
 
-Sugya has only integers, so each constant is a function that multiplies its
+These functions work with integers, so each constant is a function that multiplies its
 argument. Pass a larger number for more digits: `חושבנא.אוילר(1000)` is 2718.
 
 | Constant | Meaning |
@@ -382,6 +417,41 @@ program with an error. The random numbers are not suitable for passwords or othe
 secrets. Sine and cosine use the exact π.
 
 See [examples/math.sugya](examples/math.sugya) and [tutorial 18](tutorials/18-math.md).
+
+### Complex numbers
+
+&lrm;`חושבנא.מרוכב(3, 4)` is the complex number 3+4i. Its parts are `כפול`, and its type
+is `מרוכב`, for parameters, results, fields and arrays:
+
+```text
+לשנא דארמית
+אייתי חושבנא
+יהא ז ליהוי חושבנא.שורש(חושבנא.מרוכב(בציר 4, 0))
+תא שמע(ז)
+```
+
+This prints `0+2i`. All calculations go through `חושבנא`: operators
+do not accept complex numbers, and the type `מרוכב` exists only in a program that
+imports it. `תא שמע` and `צרף` can write them.
+
+| Function | Result |
+|---|---|
+| `חושבנא.מרוכב(אמיתי, דמיוני)` | a complex number from its two parts |
+| `חושבנא.מקוטב(גודל, זווית)` | a complex number from its size and angle |
+| `חושבנא.אמיתי(ז)`, `חושבנא.דמיוני(ז)` | real or imaginary part |
+| `חושבנא.גודל(ז)`, `חושבנא.זווית(ז)` | size, and angle from -180 to 180 |
+| `חושבנא.חיבור(א, ב)`, `חושבנא.חיסור(א, ב)` | sum or difference |
+| `חושבנא.כפל(א, ב)`, `חושבנא.חילוק(א, ב)` | product or quotient |
+| `חושבנא.צמוד(ז)` | conjugate |
+| `חושבנא.חזקה(ז, מעריך)` | power with an integer exponent |
+| `חושבנא.שורש(ז)` | square root, with a real part that is not negative |
+| `חושבנא.שוים(א, ב)` | 1 if both parts are equal, otherwise 0 |
+
+Angles are in degrees. Dividing by zero stops the program. A program that imports
+`חושבנא` cannot name a class `מרוכב`.
+
+See [examples/23-complex.sugya](examples/23-complex.sugya) and
+[tutorial 23](tutorials/23-complex.md).
 
 ### Windows and components
 

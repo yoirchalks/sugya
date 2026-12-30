@@ -232,7 +232,7 @@ says that a number was expected and text was received:
 ```
 
 ```text
-קשיא בשורה 2 — ציפיתי למנינא וקיבלתי מילתא
+קשיא בשורה 2 — ציפיתי למספר וקיבלתי מילתא
 ```
 
 &lrm;`"5".מספר()` turns it into the number 5. A variable also keeps its type, so one that

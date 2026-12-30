@@ -17,8 +17,8 @@ Sugya writes operations as words, not symbols:
 | `פליג` | divide | `17 פליג 5` | 3 |
 | `שיורא` | remainder | `17 שיורא 5` | 2 |
 
-The last two need an explanation. Sugya has only whole numbers, so division drops
-the fraction. If you share 17 coins among 5 people, each gets 3 (`פליג`), and 2
+The last two need an explanation. These are whole numbers, so division drops
+the fraction. ([Lesson 22](22-number-types.md) has numbers with fractions.) If you share 17 coins among 5 people, each gets 3 (`פליג`), and 2
 are left over (`שיורא`):
 
 ```text

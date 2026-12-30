@@ -16,9 +16,9 @@ PAGES = {
     'Getting-Started': [(README, [
         'Requirements', 'Set up the project', 'Run a Sugya program', 'Create your first program'])],
     'Language-Basics': [(README, [
-        'Understand the basic language', 'Variables', 'Constants', 'Integers', 'Text', 'Printing', 'Comments'])],
+        'Understand the basic language', 'Variables', 'Constants', 'Integers', 'Types of numbers', 'Text', 'Printing', 'Comments'])],
     'Input-and-Files': [(README, ['Input', 'Files'])],
-    'Mathematics': [(README, ['Mathematics'])],
+    'Mathematics': [(README, ['Mathematics', 'Complex numbers'])],
     'Windows-and-Graphics': [(README, ['Windows and components', 'Shapes', 'Events'])],
     'Conditions-and-Loops': [(README, ['Conditions and loops'])],
     'Functions': [(README, ['Functions'])],

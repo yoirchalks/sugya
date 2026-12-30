@@ -13,6 +13,8 @@
 #include <vector>
 #include <cctype>
 #include <stdexcept>
+#include <cstring>
+#include <cmath>
 using namespace std;
 
 #ifdef __APPLE__
@@ -59,6 +61,11 @@ struct Target {
     virtual void compare(string op)=0;
     virtual void arithmetic(string op)=0;
     virtual void divide(bool remainder,string id)=0;
+    virtual void numericBinary(int kind,int op)=0;
+    virtual void numericUnary(int kind,int op)=0;
+    virtual void numericConvert(int from,int to)=0;
+    virtual void numericTruth(int kind)=0;
+    virtual void printNumeric(int kind)=0;
     virtual void printNumber()=0;
     virtual void leave()=0;
     virtual string function(string label,int variables)=0; // wrap code with a frame
@@ -137,6 +144,27 @@ struct X86: Target {
             <<"\nLerr"<<id<<":\n  and rsp, -16\n  call "<<prefix<<"sugya_div_error\n  ud2\nLdiv"
             <<id<<":\n  cqo\n  idiv rcx\n";
         if (remainder) code<<"  mov rax, rdx\n";
+    }
+    void numericBinary(int kind,int op) override {
+        code<<"  mov rdi, rax\n  mov rsi, rcx\n  mov rdx, "<<kind
+            <<"\n  mov rcx, "<<op<<"\n";
+        runtime("sugya_numeric_binary");
+    }
+    void numericUnary(int kind,int op) override {
+        code<<"  mov rdi, rax\n  mov rsi, "<<kind<<"\n  mov rdx, "<<op<<"\n";
+        runtime("sugya_numeric_unary");
+    }
+    void numericConvert(int from,int to) override {
+        code<<"  mov rdi, rax\n  mov rsi, "<<from<<"\n  mov rdx, "<<to<<"\n";
+        runtime("sugya_numeric_convert");
+    }
+    void numericTruth(int kind) override {
+        code<<"  mov rdi, rax\n  mov rsi, "<<kind<<"\n";
+        runtime("sugya_numeric_truth");
+    }
+    void printNumeric(int kind) override {
+        code<<"  mov rdi, rax\n  mov rsi, "<<kind<<"\n";
+        runtime("sugya_print_numeric");
     }
     void printNumber() override {
         code<<"  mov rsi, rax\n  lea rdi, [rip + Lfmt]\n  xor eax, eax\n  call "<<prefix<<"printf\n";
@@ -302,6 +330,27 @@ struct WindowsX86: X86 {
         code<<"  ud2\nLdiv"<<id<<":\n  cqo\n  idiv rcx\n";
         if(remainder) code<<"  mov rax, rdx\n";
     }
+    void numericBinary(int kind,int op) override {
+        code<<"  mov rdx, rcx\n  mov rcx, rax\n  mov r8, "<<kind
+            <<"\n  mov r9, "<<op<<"\n";
+        call("sugya_numeric_binary");
+    }
+    void numericUnary(int kind,int op) override {
+        code<<"  mov rcx, rax\n  mov rdx, "<<kind<<"\n  mov r8, "<<op<<"\n";
+        call("sugya_numeric_unary");
+    }
+    void numericConvert(int from,int to) override {
+        code<<"  mov rcx, rax\n  mov rdx, "<<from<<"\n  mov r8, "<<to<<"\n";
+        call("sugya_numeric_convert");
+    }
+    void numericTruth(int kind) override {
+        code<<"  mov rcx, rax\n  mov rdx, "<<kind<<"\n";
+        call("sugya_numeric_truth");
+    }
+    void printNumeric(int kind) override {
+        code<<"  mov rcx, rax\n  mov rdx, "<<kind<<"\n";
+        call("sugya_print_numeric");
+    }
     string function(string label,int variables) override {
         // Windows commits stack pages in order, so touch each page of a large frame.
         // Argument registers must survive, and flags need not.
@@ -330,6 +379,11 @@ struct WindowsX86: X86 {
             "EXTERN sugya_read:PROC\n"
             "EXTERN sugya_div_error:PROC\n"
             "EXTERN sugya_print_number:PROC\n"
+            "EXTERN sugya_numeric_binary:PROC\n"
+            "EXTERN sugya_numeric_unary:PROC\n"
+            "EXTERN sugya_numeric_convert:PROC\n"
+            "EXTERN sugya_numeric_truth:PROC\n"
+            "EXTERN sugya_print_numeric:PROC\n"
             "EXTERN sugya_array:PROC\n"
             "EXTERN sugya_array_of:PROC\n"
             "EXTERN sugya_extend:PROC\n"
@@ -446,6 +500,29 @@ struct Arm64: Target {
         if (remainder) code<<"  sdiv x2, x0, x1\n  msub x0, x2, x1, x0\n";
         else code<<"  sdiv x0, x0, x1\n";
     }
+    void numericBinary(int kind,int op) override {
+        immediate("x2",kind);
+        immediate("x3",op);
+        runtime("sugya_numeric_binary");
+    }
+    void numericUnary(int kind,int op) override {
+        immediate("x1",kind);
+        immediate("x2",op);
+        runtime("sugya_numeric_unary");
+    }
+    void numericConvert(int from,int to) override {
+        immediate("x1",from);
+        immediate("x2",to);
+        runtime("sugya_numeric_convert");
+    }
+    void numericTruth(int kind) override {
+        immediate("x1",kind);
+        runtime("sugya_numeric_truth");
+    }
+    void printNumeric(int kind) override {
+        immediate("x1",kind);
+        runtime("sugya_print_numeric");
+    }
     // Apple passes variadic arguments differently, so do not call printf directly.
     void printNumber() override { runtime("sugya_print_number"); }
     void leave() override { code<<"  mov sp, x29\n  ldp x29, x30, [sp], #16\n  ret\n"; }
@@ -545,6 +622,7 @@ struct Compiler {
     using Type=string;
     struct Method { string runtime; vector<Type> args; Type returns; };
     const Type integer="מנינא", textual="מילתא";
+    const Type complex="מרוכב";
     const Type signedInteger="שלם", unsignedInteger="טבעי", shortInteger="קצר",
         longInteger="ארוך", floating="צף", doubleFloating="כפול",
         decimal="עשרוני", fixedPoint="קבוע";
@@ -561,7 +639,28 @@ struct Compiler {
     // Built-in classes that come with the window. A program may define its own
     // class or function with the same name instead.
     set<Type> shapes;
-    bool numeric(const Type& t) { return numericTypes.count(t); }
+    bool numeric(const Type& t) {
+        return numericTypes.count(t) && !classes.count(t) && !interfaces.count(t);
+    }
+    int numericKind(const Type& t) {
+        if(t==integer) return 1;
+        if(t==signedInteger) return 1;
+        if(t==unsignedInteger) return 2;
+        if(t==shortInteger) return 3;
+        if(t==longInteger) return 4;
+        if(t==floating) return 5;
+        if(t==doubleFloating) return 6;
+        if(t==decimal) return 7;
+        if(t==fixedPoint) return 8;
+        throw runtime_error("אין זה סוג מספר "+t);
+    }
+    int numericOperation(const string& op) {
+        static const map<string,int> operations={
+            {"+",0},{"-",1},{"*",2},{"/",3},{"%",4},{"==",5},{"!=",6},
+            {">",7},{"<",8},{">=",9},{"<=",10}
+        };
+        return operations.at(op);
+    }
     bool managed(const Type& t) { return !numeric(t); }
     bool isArray(const Type& t) { return t.rfind(arrayPrefix,0)==0; }
     // The element type of an array, or the type itself.
@@ -569,7 +668,7 @@ struct Compiler {
     bool known(const Type& t) {
         Type base=element(t);
         return numeric(base) || base==textual || classes.count(base) ||
-            interfaces.count(base) || imported.count(base);
+            interfaces.count(base) || imported.count(base) || base==complex;
     }
     // Objects and arrays cannot be printed or joined.
     void plain(const Type& t,string error) {
@@ -1018,6 +1117,13 @@ struct Compiler {
             {"פאי",{{{"pi",{integer},integer}}}},
             {"אלכסון",{{{"diagonal",{integer},integer}}}},
             {"אוילר",{{{"euler",{integer},integer}}}},
+            {"מרוכב",{{{"complex",{doubleFloating,doubleFloating},complex}}}},
+            {"אמיתי",{{{"complex_real",{complex},doubleFloating}}}},
+            {"דמיוני",{{{"complex_imaginary",{complex},doubleFloating}}}},
+            {"חיבור",{{{"complex_add",{complex,complex},complex}}}},
+            {"חיסור",{{{"complex_subtract",{complex,complex},complex}}}},
+            {"כפל",{{{"complex_multiply",{complex,complex},complex}}}},
+            {"חילוק",{{{"complex_divide",{complex,complex},complex}}}},
             {"אקראי",{{{"random",{integer,integer},integer}}}},
             {"זרע",{{{"seed",{integer},integer}}}},
             {"מוחלט",{{{"absolute",{integer},integer}}}},
@@ -1144,8 +1250,7 @@ struct Compiler {
     string identifier() {
         string name=next();
         unsigned char c=name[0];
-        if (!(isalpha(c)||c=='_'||c>=128) || numericTypes.count(name) ||
-            name=="יהא" || name=="הדרן" ||
+        if (!(isalpha(c)||c=='_'||c>=128) || name=="יהא" || name=="הדרן" ||
             name=="תא" || name=="כל" || name=="אי" || name=="מהלך" || name=="אמר" || name=="הדר" || name=="ואי" || name=="פוק" || name=="זיל" || name=="אין" || name=="לאו" || name=="בעי" || name=="צרף" || name=="מינא" || name=="סדרא" || name=="תולדת" || name=="אב" || name=="צניעא" || name=="תנאי" || name=="מקיים")
             throw runtime_error("שם לא חוקי");
         return name;
@@ -1185,7 +1290,11 @@ struct Compiler {
                 tokens.back()+= "=";
                 continue;
             }
-            if (w.front()!='"' && w.find_first_of("+-*/%=!<>&|")!=string::npos)
+            bool decimalLiteral=w.size()>1 && isdigit((unsigned char)w.front()) &&
+                w.find('.')!=string::npos &&
+                w.find_first_not_of("0123456789.")==string::npos;
+            if (w.front()!='"' && !decimalLiteral &&
+                w.find_first_of("+-*/%=!<>&|")!=string::npos)
                 throw runtime_error("בלשון ארמית יש להשתמש במילים");
             tokens.push_back(aliases.count(w)?aliases.at(w):w);
         }
@@ -1225,7 +1334,8 @@ struct Compiler {
             if (isalnum(c) || c=='_' || c>=128) {
                 while (i<s.size()) {
                     unsigned char d=s[i];
-                    if (!(isalnum(d) || d=='_' || d>=128)) break;
+                    if (!(isalnum(d) || d=='_' || d>=128 ||
+                          (isdigit(c) && d=='.'))) break;
                     ++i;
                 }
             } else if ((c=='&'||c=='|') && i<s.size() && s[i]==c) ++i;
@@ -1279,9 +1389,18 @@ struct Compiler {
         if (take("(")) { type=expr(); expect(")"); owned=managed(type); }
         else {
             string t=next();
-            if (t=="-" || t=="!") {
-                number(expr(6));
-                if (t=="-") target.negate(); else target.invert();
+            if (t=="-" ) {
+                type=expr(6);
+                number(type);
+                target.numericUnary(numericKind(type),0);
+                called=false;
+                return type;
+            }
+            if (t=="!") {
+                type=expr(6);
+                number(type);
+                target.numericTruth(numericKind(type));
+                target.invert();
                 called=false;
                 return integer;
             }
@@ -1315,9 +1434,18 @@ struct Compiler {
             } else if (t=="אין" || t=="לאו") target.number(t=="אין");
             else if (isdigit((unsigned char)t[0])) {
                 size_t n;
-                auto value=stoll(t,&n);
-                if (n!=t.size()) throw runtime_error("מספר לא חוקי");
-                target.number(value);
+                if(t.find('.')==string::npos) {
+                    auto value=stoll(t,&n);
+                    if (n!=t.size()) throw runtime_error("מספר לא חוקי");
+                    target.number(value);
+                } else {
+                    double value=stod(t,&n);
+                    if(n!=t.size()) throw runtime_error("מספר לא חוקי");
+                    long long bits;
+                    memcpy(&bits,&value,sizeof value);
+                    target.number(bits);
+                    type=doubleFloating;
+                }
             } else if (take("(")) {
                 if(interfaces.count(t)) throw runtime_error("אין ליצור עצם מתנאי: "+t);
                 if(classes.count(t)) { construct(t); type=t; }
@@ -1442,18 +1570,27 @@ struct Compiler {
             next();
             if (prec<=2) {
                 string label="Lbool"+to_string(++serial);
+                if(numeric(type)) target.numericTruth(numericKind(type));
                 target.branch(op=="||",label);
-                number(expr(prec+1));
+                Type right=expr(prec+1);
+                number(right);
                 target.label(label);
                 target.truth();
                 continue;
             }
             target.push();
-            number(expr(prec+1));
+            Type right=expr(prec+1);
+            number(right);
             target.popOperands();
-            if (prec==3) target.compare(op);
-            else if (op=="/" || op=="%") target.divide(op=="%",to_string(++serial));
-            else target.arithmetic(op);
+            if(numeric(type) && numeric(right)) {
+                target.numericBinary(numericKind(type),numericOperation(op));
+                if(prec==3) type=integer;
+            } else {
+                if(prec==3) target.compare(op);
+                else if(op=="/" || op=="%") target.divide(op=="%",to_string(++serial));
+                else target.arithmetic(op);
+            }
+            type=prec==3?integer:type;
         }
     }
     void statement() {
@@ -1471,7 +1608,8 @@ struct Compiler {
             if (type==textual) {
                 target.resultArgument();
                 target.runtime("sugya_print");
-            } else target.printNumber();
+            } else if(type==integer) target.printNumber();
+            else target.printNumeric(numericKind(type));
             expect(")");
         } else if (take("ואי")) {
             expect("לאו");
@@ -1529,8 +1667,13 @@ struct Compiler {
             bool declare=constant || take("יהא");
             size_t start=pos;
             bool parent=!declare && peek()=="אב"; // only its methods, below
-            Type declaredType=integer;
-            if(declare && numericTypes.count(peek())) declaredType=next();
+            Type declaredType;
+            bool explicitType=false;
+            if(declare && numericTypes.count(peek()) && pos+1<tokens.size() &&
+               tokens[pos+1]!="=" && tokens[pos+1]!="ליהוי") {
+                declaredType=next();
+                explicitType=true;
+            }
             string name=parent?next():identifier();
             vector<string> path;
             if(!declare) while(take(".")) path.push_back(identifier());
@@ -1570,9 +1713,13 @@ struct Compiler {
                 if (!blocks.empty()) throw runtime_error("יש להכריז על משתנים מחוץ לבלוק");
                 if ((classes.count(name) && !shapes.count(name)) || interfaces.count(name) || slots.count(name) || imported.count(name)) throw runtime_error("משתנה כבר קיים");
                 Type type=expr();
-                if(!fits(type,declaredType))
-                    throw runtime_error("אין להשים "+type+" במקום "+declaredType);
-                type=declaredType;
+                if(explicitType) {
+                    if(!fits(type,declaredType))
+                        throw runtime_error("אין להשים "+type+" במקום "+declaredType);
+                    if(numeric(type) && numeric(declaredType) && type!=declaredType)
+                        target.numericConvert(numericKind(type),numericKind(declaredType));
+                    type=declaredType;
+                }
                 types[name]=type;
                 if(constant) fixed.insert(name);
                 int offset=8*(slots.size()+1);
@@ -1588,6 +1735,8 @@ struct Compiler {
                 vector<int> fields;
                 for(auto& key:path) fields.push_back(fieldOffset(type,key));
                 if(!fits(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
+                if(numeric(actual) && numeric(type) && actual!=type)
+                    target.numericConvert(numericKind(actual),numericKind(type));
                 // The path is walked only now, since the value may have replaced
                 // objects along it.
                 target.store(offset,fields,managed(type));

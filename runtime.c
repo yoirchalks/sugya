@@ -501,6 +501,189 @@ static double sine(long long degrees) {
 long long sugya_math_sine(long long degrees,long long radius){return rounded(sine(degrees)*(double)radius);}
 long long sugya_math_cosine(long long degrees,long long radius){return sugya_math_sine(degrees%360+90,radius);}
 
+enum {
+    NUM_SIGNED=1,NUM_UNSIGNED,NUM_SHORT,NUM_LONG,NUM_FLOAT,NUM_DOUBLE,
+    NUM_DECIMAL,NUM_FIXED
+};
+enum { NUM_ADD=0,NUM_SUB,NUM_MUL,NUM_DIV,NUM_MOD,
+       NUM_EQ,NUM_NE,NUM_GT,NUM_LT,NUM_GE,NUM_LE };
+
+static long long checked_add(long long a,long long b) {
+    long long result=a+b;
+    if((b>0 && result<a)||(b<0 && result>a)) fail("גלישה בחשבון");
+    return result;
+}
+static long long checked_sub(long long a,long long b) {
+    if((b==LLONG_MIN && a>=0)||(b>0 && a<LLONG_MIN+b)||(b<0 && a>LLONG_MAX+b))
+        fail("גלישה בחשבון");
+    return a-b;
+}
+
+static long long numeric_integer(long long kind,long long value) {
+    if(kind==NUM_SHORT) {
+        if(value<INT16_MIN || value>INT16_MAX) fail("גלישה במספר קצר");
+        return (short)value;
+    }
+    return value;
+}
+
+static long long float_bits(float value) {
+    long long bits=0;
+    memcpy(&bits,&value,sizeof value);
+    return bits;
+}
+static float float_value(long long bits) {
+    float value;
+    memcpy(&value,&bits,sizeof value);
+    return value;
+}
+static long long double_bits(double value) {
+    long long bits=0;
+    memcpy(&bits,&value,sizeof value);
+    return bits;
+}
+static double double_value(long long bits) {
+    double value;
+    memcpy(&value,&bits,sizeof value);
+    return value;
+}
+
+long long sugya_numeric_binary(long long left,long long right,long long kind,long long op) {
+    if(kind==NUM_FLOAT || kind==NUM_DOUBLE) {
+        double a=kind==NUM_FLOAT?(double)float_value(left):double_value(left);
+        double b=kind==NUM_FLOAT?(double)float_value(right):double_value(right);
+        double result;
+        if(op==NUM_ADD) result=a+b;
+        else if(op==NUM_SUB) result=a-b;
+        else if(op==NUM_MUL) result=a*b;
+        else if(op==NUM_DIV) result=a/b;
+        else if(op==NUM_MOD) result=fmod(a,b);
+        else if(op==NUM_EQ) return a==b;
+        else if(op==NUM_NE) return a!=b;
+        else if(op==NUM_GT) return a>b;
+        else if(op==NUM_LT) return a<b;
+        else if(op==NUM_GE) return a>=b;
+        else if(op==NUM_LE) return a<=b;
+        else fail("פעולת מספר לא מוכרת");
+        return kind==NUM_FLOAT?float_bits((float)result):double_bits(result);
+    }
+    if(kind==NUM_DECIMAL || kind==NUM_FIXED) {
+        const long long scale=1000000;
+        long long result;
+        if(op==NUM_ADD) result=checked_add(left,right);
+        else if(op==NUM_SUB) result=checked_sub(left,right);
+        else if(op==NUM_MUL) {
+            long double product=(long double)left*right/scale;
+            if(product<LLONG_MIN || product>LLONG_MAX) fail("גלישה בחשבון");
+            result=(long long)product;
+        }
+        else if(op==NUM_DIV) {
+            if(!right) fail("חלוקה באפס");
+            long double quotient=(long double)left*scale/right;
+            if(quotient<LLONG_MIN || quotient>LLONG_MAX) fail("גלישה בחשבון");
+            result=(long long)quotient;
+        }
+        else if(op==NUM_MOD) {
+            if(!right) fail("חלוקה באפס");
+            result=left%right;
+        }
+        else if(op==NUM_EQ) return left==right;
+        else if(op==NUM_NE) return left!=right;
+        else if(op==NUM_GT) return left>right;
+        else if(op==NUM_LT) return left<right;
+        else if(op==NUM_GE) return left>=right;
+        else if(op==NUM_LE) return left<=right;
+        else fail("פעולת מספר לא מוכרת");
+        return result;
+    }
+    if(op==NUM_EQ) return left==right;
+    if(op==NUM_NE) return left!=right;
+    if(op==NUM_GT) return left>right;
+    if(op==NUM_LT) return left<right;
+    if(op==NUM_GE) return left>=right;
+    if(op==NUM_LE) return left<=right;
+    if(op==NUM_DIV || op==NUM_MOD) {
+        if(!right) fail("חלוקה באפס");
+        if(left==LLONG_MIN && right==-1) fail("גלישה בחשבון");
+    }
+    long long result;
+    if(op==NUM_ADD) result=checked_add(left,right);
+    else if(op==NUM_SUB) result=checked_sub(left,right);
+    else if(op==NUM_MUL) result=multiply(left,right);
+    else if(op==NUM_DIV) result=left/right;
+    else if(op==NUM_MOD) result=left%right;
+    else fail("פעולת מספר לא מוכרת");
+    return numeric_integer(kind,result);
+}
+
+long long sugya_numeric_unary(long long value,long long kind,long long op) {
+    if(kind==NUM_FLOAT || kind==NUM_DOUBLE) {
+        double result=-(kind==NUM_FLOAT?(double)float_value(value):double_value(value));
+        return kind==NUM_FLOAT?float_bits((float)result):double_bits(result);
+    }
+    if(op==0) return numeric_integer(kind,-value);
+    fail("פעולת מספר לא מוכרת");
+    return 0;
+}
+long long sugya_numeric_convert(long long value,long long from,long long to) {
+    double floatingValue;
+    if(from==NUM_FLOAT) floatingValue=float_value(value);
+    else if(from==NUM_DOUBLE) floatingValue=double_value(value);
+    else floatingValue=(double)value;
+    if(to==NUM_FLOAT) return float_bits((float)floatingValue);
+    if(to==NUM_DOUBLE) return double_bits(floatingValue);
+    if(to==NUM_DECIMAL || to==NUM_FIXED) return (long long)(floatingValue*1000000);
+    return numeric_integer(to,value);
+}
+long long sugya_numeric_truth(long long value,long long kind) {
+    if(kind==NUM_FLOAT) return float_value(value)!=0;
+    if(kind==NUM_DOUBLE) return double_value(value)!=0;
+    return value!=0;
+}
+void sugya_print_numeric(long long value,long long kind) {
+    if(kind==NUM_FLOAT) printf("%g\n",(double)float_value(value));
+    else if(kind==NUM_DOUBLE) printf("%.17g\n",double_value(value));
+    else if(kind==NUM_DECIMAL || kind==NUM_FIXED)
+        printf("%lld.%06lld\n",value/1000000,value<0?-value%1000000:value%1000000);
+    else printf("%lld\n",value);
+}
+
+static Value *complex_value(double real,double imaginary) {
+    Value *value=sugya_object(2,0);
+    value->fields[0]=double_bits(real);
+    value->fields[1]=double_bits(imaginary);
+    return value;
+}
+Value *sugya_math_complex(long long real,long long imaginary) {
+    return complex_value(double_value(real),double_value(imaginary));
+}
+long long sugya_math_complex_real(Value *value) {
+    return value->fields[0];
+}
+long long sugya_math_complex_imaginary(Value *value) {
+    return value->fields[1];
+}
+Value *sugya_math_complex_add(Value *a,Value *b) {
+    return complex_value(double_value(a->fields[0])+double_value(b->fields[0]),
+                          double_value(a->fields[1])+double_value(b->fields[1]));
+}
+Value *sugya_math_complex_subtract(Value *a,Value *b) {
+    return complex_value(double_value(a->fields[0])-double_value(b->fields[0]),
+                          double_value(a->fields[1])-double_value(b->fields[1]));
+}
+Value *sugya_math_complex_multiply(Value *a,Value *b) {
+    double ar=double_value(a->fields[0]),ai=double_value(a->fields[1]);
+    double br=double_value(b->fields[0]),bi=double_value(b->fields[1]);
+    return complex_value(ar*br-ai*bi,ar*bi+ai*br);
+}
+Value *sugya_math_complex_divide(Value *a,Value *b) {
+    double ar=double_value(a->fields[0]),ai=double_value(a->fields[1]);
+    double br=double_value(b->fields[0]),bi=double_value(b->fields[1]);
+    double denominator=br*br+bi*bi;
+    if(!denominator) fail("חלוקה במרוכב אפס");
+    return complex_value((ar*br+ai*bi)/denominator,(ai*br-ar*bi)/denominator);
+}
+
 void sugya_print(Value *v){utf8_console();puts(data(v));sugya_release(v);}
 
 // Used by the ARM64 and Windows backends, since variadic calls differ between systems.

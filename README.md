@@ -1170,8 +1170,9 @@ Add `-O` to `run`, `asm`, `build`, or `check`:
 ./sugya build file.sugya -O
 ```
 
-The optimizer performs simple peephole rewrites. Use the optimized command
-when testing generated code, but run the normal test suite as well.
+The optimizer rewrites the generated assembly: it calculates with constants,
+branches directly on conditions, and keeps the most used variables of each
+function in registers (not on Windows). The program does the same as without it.
 
 ### Choose a target architecture
 

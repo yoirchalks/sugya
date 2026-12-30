@@ -21,8 +21,8 @@ link() {
         ml64 -nologo -c -Fo "$3.obj" "$2" >&2
         cl -nologo "-Fe$3.exe" "$3.obj" "$d/runtime.obj" >&2
     elif [ "$(uname -s)" = Darwin ]; then
-        # Compile each C file only once for an architecture.
-        [ -f "$d/runtime-$1.o" ] || cc -arch "$1" -c runtime.c -o "$d/runtime-$1.o"
+        # Compile each C file only once for an architecture, as the launcher does.
+        [ -f "$d/runtime-$1.o" ] || cc -O2 -ffp-contract=off -arch "$1" -c runtime.c -o "$d/runtime-$1.o"
         if grep -q sugya_window_ "$2"; then
             if [ ! -f "$d/window_mac-$1.o" ]; then
                 cc -arch "$1" -c window.c -o "$d/window-$1.o"
@@ -32,7 +32,7 @@ link() {
                 -framework Cocoa -framework QuartzCore -o "$3"
         else cc -arch "$1" "$2" "$d/runtime-$1.o" -o "$3"; fi
     else
-        [ -f "$d/runtime.o" ] || cc -c runtime.c -o "$d/runtime.o"
+        [ -f "$d/runtime.o" ] || cc -O2 -ffp-contract=off -c runtime.c -o "$d/runtime.o"
         cc "$2" "$d/runtime.o" -o "$3" -lm
     fi
 }
@@ -1983,6 +1983,46 @@ grep -q 'תו אפס' "$d/error"
 echo 'יהא כוותא = "אב"
 תא שמע(כוותא.מנין())' > "$d/check"
 test "$(run "$d/check")" = 2
+# Text that is added to again and again, and text that something else still holds.
+cat > "$d/check" <<'END'
+יהא א = ""
+כל י מן 0 עד 100000
+    א = א צרף "אב" צרף 1
+הדרן
+יהא ב = א
+א = א צרף "ג"
+ב = ב צרף ב.מנין()
+תא שמע(א.מנין() צרף " " צרף ב.מנין())
+א = "ק"
+ב = א
+א = א צרף א צרף 1
+ב = ב צרף "ל"
+תא שמע(א צרף " " צרף ב)
+END
+test "$(run "$d/check")" = '300001 300006
+קק1 קל'
+SUGYA_TRACE=1 "$d/program" 2>"$d/trace" >/dev/null
+test "$(grep -c '^new' "$d/trace")" = "$(grep -c 'refs=0' "$d/trace")"
+# What -O does to the code. The suite with OPT=-O tests that the code is right.
+cat > "$d/check" <<'END'
+מהלך סכום(נ)
+    יהא ס = 0
+    יהא י = 0
+    כל כמה ד י < נ && (י != 5 || ס > 3)
+        ס = ס + י % 7
+        י = י + 2 * 3
+    הדרן
+    הדר ס
+הדרן
+תא שמע(סכום(9))
+END
+test "$(OPT=-O run "$d/check")" = 6
+for a in x86_64 arm64; do
+    "$d/sugya" "$d/check" -O --platform native --arch $a | sed -n '/^Lloop/,/^Lend/p' > "$d/loop"
+    test -s "$d/loop"
+    # No variables in memory, conditions as values, products of constants or checks.
+    if grep -E '\[(rbp|x29)|set|mul|Lbool|Lerr' "$d/loop"; then echo "Not optimized: $a" >&2; exit 1; fi
+done
 # The other architecture cannot always run here, but Apple tools can link it.
 if [ "$(uname -s)" = Darwin ]; then
     case $arch in arm64) other=x86_64;; *) other=arm64;; esac

@@ -116,20 +116,46 @@ fi
 
 case $arch in aarch64) arch=arm64;; esac
 case $arch in x86_64|arm64) ;; *) fail "Unsupported architecture: $arch";; esac
+# Compile a C file once, and again only when it changes. Sets object to the result.
+object() {
+    source=$home/$1; shift
+    object=$home/.sugyac-$(uname -s)-$target_arch-$(basename "$source").o
+    if [ ! -f "$object" ] || [ "$source" -nt "$object" ] ||
+       [ "$home/window.h" -nt "$object" ] || [ "$home/sugya" -nt "$object" ]; then
+        # Moved into place when complete, since another sugya may be running. Without
+        # contraction, floating point gives the same results on every processor.
+        cc -O2 -ffp-contract=off "$@" -c "$source" -o "$object.$$"
+        mv -f "$object.$$" "$object"
+    fi
+}
 # Apple's cc can build for either architecture. Elsewhere it builds for the host.
 link() {
     # Only programs that open a window need the graphics libraries.
     window=''
     ! grep -q sugya_window_ "$dir/out.s" || window=1
+    target_arch=$host
     if [ "$(uname -s)" = Darwin ]; then
-        [ -z "$window" ] || set -- "$@" "$home/window.c" -fobjc-arc "$home/window_mac.m" -framework Cocoa -framework QuartzCore
+        target_arch=$arch
+        object runtime.c -arch "$arch"; set -- "$@" "$object"
+        if [ -n "$window" ]; then
+            object window.c -arch "$arch"; set -- "$@" "$object"
+            object window_mac.m -arch "$arch" -fobjc-arc
+            set -- "$@" "$object" -framework Cocoa -framework QuartzCore
+        fi
         cc -arch "$arch" "$@"
-    elif [ -n "$window" ]; then
+        return
+    fi
+    object runtime.c; set -- "$@" "$object"
+    if [ -n "$window" ]; then
         pkg-config --exists gtk+-3.0 2>/dev/null ||
             fail "Windows need GTK 3 and pkg-config. On Debian or Ubuntu: sudo apt install libgtk-3-dev pkg-config"
+        object window.c; set -- "$@" "$object"
         # shellcheck disable=SC2046 # one word for each option
-        cc "$@" "$home/window.c" "$home/window_linux.c" $(pkg-config --cflags --libs gtk+-3.0) -lm
-    else cc "$@" -lm; fi
+        object window_linux.c $(pkg-config --cflags gtk+-3.0)
+        # shellcheck disable=SC2046
+        set -- "$@" "$object" $(pkg-config --libs gtk+-3.0)
+    fi
+    cc "$@" -lm
 }
 
 src=$(absolute "$1")
@@ -175,9 +201,9 @@ case $mode in
     asm)
         if [ -n "$target" ]; then mv -f "$dir/out.s" "$target"; echo "$target"
         else cat "$dir/out.s"; fi;;
-    run) link "$dir/out.s" "$home/runtime.c" -o "$dir/program"; shift; "$dir/program" "$@";;
+    run) link "$dir/out.s" -o "$dir/program"; shift; "$dir/program" "$@";;
     build)
-        link "$dir/out.s" "$home/runtime.c" -o "$dir/program"
+        link "$dir/out.s" -o "$dir/program"
         mv -f "$dir/program" "$target"
         echo "$target";;
 esac

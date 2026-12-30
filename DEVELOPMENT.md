@@ -650,6 +650,25 @@ because Windows commits stack pages in order. MASM limits a source line to 512
 characters, so `literal()` splits long text. The peephole optimizer is shared
 with `X86`.
 
+### Optimizer
+
+With `-O`, `peephole()` rewrites the lines of the whole program:
+
+- `allocateRegisters()` moves the most used variables of each function to
+  registers that calls preserve. A use in a loop counts for more. The slot of the
+  variable keeps the previous value of the register. Windows does not do this.
+- `threadConditions()` makes `ובהדי` and `או` in a condition jump directly to
+  where the branch leads, instead of making a value and testing it.
+- the rest folds constants and moves, and drops the checks of a division by a
+  constant other than 0 and -1.
+
+These depend on the exact text that the backends emit. After a change there, run
+the suite with `OPT=-O` too. It also checks the assembly of one loop.
+
+A text that is joined to keeps its length in the upper half of its mask. In
+`א = א צרף ב` the variable gives its reference to `sugya_join()`, which then adds
+to the text in place.
+
 The Windows backend supports x86-64 Windows only; ARM64 Windows requires a separate backend.
 
 Do not change call alignment without testing:

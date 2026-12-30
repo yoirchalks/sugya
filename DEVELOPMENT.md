@@ -4,8 +4,7 @@ This document describes how to safely extend Sugya 0.7.2. It is intended for
 future contributors and for continuing development after the current
 compiler/runtime split has been established.
 
-The historical language reference remains in [Classic.md](Classic.md). The
-current language, object, string, and build behavior is described in
+The current language, object, string, and build behavior is described in
 [README.md](README.md).
 
 ## 1. Development goals
@@ -44,7 +43,9 @@ behavior is explicitly described elsewhere in this guide.
 | Instance methods | ✅ | Methods receive `דידי` as a borrowed object reference. |
 | Shared object references | ✅ | Assigning an object variable aliases the same mutable object. |
 | Automatic reference counting | ✅ | Strings and objects use the runtime `Value` reference count. |
-| Objects inside objects | ✅ | Fields may hold objects of classes declared earlier. |
+| Freeing circles of objects | ✅ | `collect()` finds what reference counting misses. |
+| Objects inside objects | ✅ | Fields may hold objects of any class, also one declared later. |
+| Empty references | ✅ | `דילמא` before a class allows `ליכא`. |
 | Inheritance | ✅ | `תולדת` names one parent; `אב` calls its version of a method. |
 | Polymorphism | ✅ | An overridden method is chosen by the class of the object. |
 | Private and public members | ✅ | `צניעא` limits a field or method to the class that declares it. |
@@ -55,8 +56,9 @@ behavior is explicitly described elsewhere in this guide.
 | Multiple classes | ✅ | More than one class can be declared in one program. |
 | Multiple independent instances | ✅ | Separate constructor calls allocate separate objects. |
 | Objects as properties | ✅ | Chained access such as `א.בית.עיר` is supported. |
-| Arrays | ✅ | Built-in growable `סדרא` of integers, text or objects. |
-| Nested arrays | Planned | An array cannot hold another array. |
+| Arrays | ✅ | Built-in growable `סדרא` of any type. |
+| Nested arrays | ✅ | An array may hold arrays or maps, to any depth. |
+| Maps | ✅ | Built-in `מילון` from integers or text to any type. |
 | Objects as function arguments | ✅ | Parameters may be typed as text or a class. |
 | Returning objects from functions | ✅ | A return type precedes the function name. |
 
@@ -96,7 +98,7 @@ store declarations and generated state.
 
 `runtime.c` contains operations that are difficult or unsafe to emit directly:
 
-- integer input
+- input, files, arguments and the environment
 - division errors
 - allocation
 - reference counting
@@ -132,6 +134,8 @@ object, since the state of the one window is in `window.c`. A call directly on
 &lrm;`חושבנא` is also imported this way, but its `sugya_math_` functions are in
 `runtime.c`, so using it does not link the window files. Add a function there and
 to `mathForms` in `importedMethod()`; its `EXTERN` line for Windows is automatic.
+`עלמא` (`sugya_world_`) and `כתבא` (`sugya_file_`) work in the same way. All input
+goes through `next_byte()`, so do not read `stdin` in another way.
 
 &lrm;`כל כמה ש` compiles like `אי`, since the loop around it provides the frames.
 
@@ -272,7 +276,11 @@ SUGYA_TRACE=1 ./sugya run alias.sugya
 
 ### Phase 1: source collection
 
-`compile()` reads the source line by line and performs the first pass.
+`read()` splits a file into rows of tokens, after the rows of the files that it
+imports. `line` counts through all files, and `place()` turns it back into a file
+and a line for an error message.
+
+`compile()` goes through the rows and performs the first pass.
 
 It:
 
@@ -383,10 +391,24 @@ The compiler rejects object-to-integer or integer-to-object conversions.
 The `classes` map stores field names and field types. Field addresses are
 computed at compile time from the field order.
 
-Fields may only refer to classes declared earlier. This keeps the object graph
-acyclic, so reference counting cannot leak. Allowing self-referential classes
-requires both a null value and a plan for cycles. The element class of an array
-field follows the same rule.
+Fields may refer to any class, so their types are checked after the first pass.
+`checkCreation()` rejects a class of which no first object could be created.
+
+### Empty references
+
+&lrm;`דילמא` followed by a class or an interface is a type of its own, whose values are
+objects or null. `ליכא` has the type `nothing`, which fits every such type.
+
+A null reference must never reach code that expects an object. `accept()` allows a
+`דילמא` where its class is required, and emits `sugya_present`, which stops the
+program if it is null. `primary()` does the same before a field or a method. Use
+`accept()` and not `fits()` for the value of an expression.
+
+A plain assignment to a field walks its path in generated code, without checks. If
+anything on the path is a `דילמא`, `statement()` uses `assignThroughIndex()`.
+
+`sugya_retain` rejects null, which reveals a field that `בנה` has not set yet. For a
+`דילמא`, use `sugya_retain_maybe`.
 
 ### Arrays
 
@@ -397,6 +419,14 @@ The runtime consumes the array reference it receives, so `primary()` retains a
 borrowed array first. This keeps the array alive while an index or value is
 evaluated. An element assignment evaluates the array, the index and then the
 value. A plain field assignment instead walks its path after the value.
+
+### Maps
+
+The type of a map is `מילון`, the type of its keys and that of its values, joined by
+spaces. In the runtime it is an object of three arrays, so releasing it needs no
+code of its own. `sugya_map_` functions consume the map and any key or value.
+
+`innermost()` finds the class inside nested arrays and maps.
 
 ### Functions
 
@@ -422,9 +452,14 @@ the `Block` fields track this. A return inside a loop does not count.
 The first pass discovers function signatures before emitting code, so later
 definitions can be called by earlier definitions.
 
-The current implementation intentionally rejects declarations inside blocks.
-Do not remove this restriction without considering stack-frame and lifetime
-behavior.
+A variable declared inside a block belongs to it. `Block::names` lists the
+variables of a block, and `leaveScope()` releases and forgets them at its end.
+`slots` and `types` hold only the variables that exist at the current point, so
+`הדר` releases exactly those, and `פוק` and `זיל` release those of the blocks they
+leave. Every variable has a stack slot of its own, counted by `variables`.
+
+&lrm;`כל נ` is compiled by `countedLoop()`. The limit, the array and the position are
+hidden variables in `Block::held`, which are released once, after the loop.
 
 ## 7. Memory and ownership rules
 
@@ -455,7 +490,9 @@ other marks counted elements. The fields of an array are its length, its capacit
 and a pointer to a separate buffer, which can move when the array grows. Generated
 code never reads them.
 
-Bits 32 to 61 hold the class number of an object, which selects its methods.
+Bit 30 marks an object that can be part of a circle, and bit 31 is used only during
+a collection. Bits 32 to 61 hold the class number of an object, which selects its
+methods.
 
 If a new reference-bearing field type is added, update:
 
@@ -487,6 +524,37 @@ new and old values are the same object.
 - A receiver held in a variable is borrowed directly. Any other receiver is
   retained for the call, because the call may replace the field holding it.
 
+### Circles
+
+Objects that refer to each other keep their counts above zero. `collect()` in
+`runtime.c` finds them by trial deletion:
+
+1. It subtracts every reference that one object holds to another. What remains in a
+   count comes from variables and running code.
+2. Whatever still has a count is in use, and so is everything that it leads to.
+   These get their references back.
+3. The rest is freed.
+
+Three rules keep this correct:
+
+- Every reference must be counted, or borrowed from one that is. A reference that is
+  held without either would let `collect()` free an object in use.
+- Only `sugya_object()` collects, before it allocates. Generated code calls it
+  directly, so no runtime function is then in the middle of a change.
+- `reaches()` decides which classes are `cyclic`. Only their objects get bit 30, and
+  two links in front of the value that join them in a ring. Every circle includes
+  such an object, since arrays and maps cannot contain themselves without one.
+
+It runs when `held`, the size of all values, has doubled since the last time, and
+not below 1 MB. This keeps the total time in proportion to the memory requested.
+
+A chain of objects can be long, so neither `sugya_release()` nor `collect()` may use
+recursion.
+
+Set `SUGYA_COLLECT=1` to collect before every new object that can be part of a
+circle. This makes a missing count show up at once. The tests in `circles()` run
+each program both ways.
+
 ### Cleanup
 
 `cleanup()` releases local managed values at function exit.
@@ -510,6 +578,9 @@ Set `SUGYA_TRACE=1` to verify:
 - retains
 - releases
 - final frees
+
+With tracing on, a last collection runs when the program ends, so a value that is
+still not freed is a leak.
 
 The trace output is useful for finding:
 
@@ -678,9 +749,6 @@ OPT=-O sh test.sh
 
 Update `README.md` for current language behavior.
 
-Update `Classic.md` only when a historical syntax reference is intentionally
-changed.
-
 Update this guide when architecture or contributor workflow changes.
 
 ## 10. Adding a runtime operation
@@ -739,43 +807,40 @@ all functions. It compares the class number and jumps, leaving the arguments alo
 The methods of an interface are entries in `functions` marked `abstract`, which have
 no body. A call through an interface always uses a dispatcher.
 
-`checkClasses()` rejects a class whose objects could contain themselves, including
-through a subclass stored in a field, since reference counting would never free
-them.
-
-Potential future features include:
-
-- nested arrays or other collections
-- object equality
-
-These features require a deliberate ownership and layout design. Do not add
-them by changing only `statement()` or only `runtime.c`.
+&lrm;`שוי` between two objects calls `sugya_same`, which compares the references and not
+the fields.
 
 ## 12. Known limitations
 
-The current implementation intentionally does not support:
+Update this list when a change removes a limitation or adds one.
 
-- self-referential classes
-- more than one parent class
-- nested arrays or collections other than arrays
-- importing other source files
-- a separate intermediate representation
-- general optimization or register allocation
-- thread-safe reference counting
-- declarations inside blocks
-- more than one window, or redrawing while the user drags its edge on macOS and Windows
-- composed input in windows, such as dead keys on macOS
-- a garbage collector
+### Limitations of the language
 
-The current implementation also has constraints that should be considered
-before broad refactoring:
+- A class has one parent, but can implement several interfaces.
+- Numbers are integers only.
+- Each statement, and each array literal, must fit on one line.
+- Functions and classes cannot be declared inside a block.
+- A function has at most six parameters. A method has at most five, since `דידי` counts as one.
+- A class has at most 30 fields.
+- Arrays and maps cannot be printed, joined to text or compared.
 
-- one statement per source line
-- one source line per lexical statement
-- a maximum of 30 class fields
-- a maximum of six function parameters, including `דידי`
-- a fixed `Value` layout
-- fixed System V x86-64, ARM64, and Microsoft x64 calling conventions
+### Limitations of windows
+
+- A program has one window.
+- On macOS and Windows, the window is not redrawn while the user drags its edge.
+- Composed input, such as dead keys on macOS, is not supported.
+
+### Limitations of the tools
+
+- ARM64 Windows is not supported.
+- `sugya.cmd` on Windows supports only `run`, `build`, `asm` and `-O`.
+
+### Limitations of the compiler
+
+- There is no separate intermediate representation.
+- Optimization is limited to small rewrites of the assembly. There is no register allocation.
+- Reference counting is not safe for use from several threads.
+- The `Value` layout and the calling conventions are fixed.
 
 These limitations can be removed, but each removal should be treated as a
 design change rather than a local patch.

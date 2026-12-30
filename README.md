@@ -168,7 +168,8 @@ Declare a variable with `יהא` and assign it with `ליהוי`:
 &lrm;`גיל אוסיף 1` and `גיל בציר 1` on their own are short for this kind of change.
 
 Variables keep their inferred type. A variable cannot later change between
-integer and text.
+integer and text. The type can also be written before the name, as in
+`יהא מנינא גיל ליהוי 35`.
 
 ### Constants
 
@@ -296,7 +297,8 @@ mark counts separately. A position outside the text, a negative repeat count, an
 empty `ישן`, or `מספר` on text that is not an integer stops the program with an
 error.
 
-See [examples/text.sugya](examples/text.sugya).
+See [examples/text.sugya](examples/text.sugya) and
+[examples/gematria.sugya](examples/gematria.sugya).
 
 ### Printing
 
@@ -313,6 +315,14 @@ Print the rest of a line literally with:
 תא שמע מילתא This text is printed as written
 ```
 
+### Comments
+
+&lrm;`פירושא` starts a comment, which continues to the end of the line:
+
+```text
+פירושא this line is ignored
+```
+
 ### Input
 
 Read a signed integer with `בעי()`:
@@ -321,6 +331,47 @@ Read a signed integer with `בעי()`:
 יהא מספר ליהוי בעי()
 תא שמע(מספר)
 ```
+
+&lrm;`אייתי עלמא`, at the top of the file, imports lines of text and the rest of the
+world around the program:
+
+| Function | Result |
+|---|---|
+| `עלמא.שורה()` | the next line of input, as text |
+| `עלמא.נשאר()` | 1 if there is more input; waits for it if needed |
+| `עלמא.ארגומנטים()` | the arguments given to the program, as `סדרא מילתא` |
+| `עלמא.סביבה(שם)` | an environment variable, or empty text |
+| `עלמא.זמן()` | milliseconds since the start of 1970 |
+| `עלמא.שגיאה(מילתא)` | prints to standard error |
+| `עלמא.סיים(קוד)` | ends the program with this exit status, 0 to 255 |
+
+```text
+לשנא דארמית
+אייתי עלמא
+כל כמה ד עלמא.נשאר() {
+    תא שמע(עלמא.שורה().הפוך())
+}
+```
+
+&lrm;`שורה` without more input stops the program with an error, so ask `נשאר` first.
+
+### Files
+
+&lrm;`אייתי כתבא` imports functions for files of UTF-8 text. A relative path starts at
+the folder in which the program runs.
+
+| Function | Result |
+|---|---|
+| `כתבא.קרא(נתיב)` | the whole file as text |
+| `כתבא.כתוב(נתיב, מילתא)` | writes the file, replacing what it held |
+| `כתבא.הוסף(נתיב, מילתא)` | adds to the end of the file |
+| `כתבא.קיים(נתיב)` | whether there is a file or folder with this path |
+| `כתבא.מחק(נתיב)` | deletes a file, but not a folder |
+
+If the system refuses, the program stops with an error that includes the reason.
+Text is read and written exactly as it is, so add `"\n"` where a line should end.
+
+See [examples/files.sugya](examples/files.sugya).
 
 ### Mathematics
 
@@ -578,12 +629,38 @@ The opening brace may be on the header or the next line.
 }
 ```
 
-Inside a loop:
+### Counting and going through a collection
+
+&lrm;`כל … מן … עד` counts up from the first number to the second, which is not
+included. `כל … בגו` goes through the elements of an array, or the characters of a
+text:
+
+```text
+כל נ מן 0 עד 5 {
+    תא שמע(נ)
+}
+כל שם בגו ["אביי", "רבא"] {
+    תא שמע(שם)
+}
+```
+
+The limit and the collection are evaluated once, before the first round. Elements
+added to the array during the loop are included. The variable of the loop cannot be
+assigned, and does not exist after it.
+
+Inside any loop:
 
 - &lrm;`זיל` starts the next iteration
 - &lrm;`פוק` exits the loop
 
-See [examples/loops.sugya](examples/loops.sugya).
+See [examples/loops.sugya](examples/loops.sugya) and
+[examples/for.sugya](examples/for.sugya).
+
+### Variables in a block
+
+A variable declared inside `{` and `}` exists until the end of that block, and in a
+loop it is new in each round. Two separate blocks may use the same name, but a name
+that already exists around the block cannot be declared again.
 
 ## 7. Functions
 
@@ -658,20 +735,20 @@ need not match the field list:
 ```text
 מינא נקודה(מנינא x, מנינא y) {
     בנה(מנינא א, מנינא ב) {
-        דידי.x = א * 2
-        דידי.y = ב * 3
+        דידי.x ליהוי א זימני 2
+        דידי.y ליהוי ב זימני 3
     }
 }
 
-יהא פ = נקודה(4, 5)
+יהא פ ליהוי נקודה(4, 5)
 ```
 
 When `בנה` is absent, the positional constructor generated from the fields is
 used as before.
 
-Until `בנה` sets them, number fields are zero, and text and array fields are
-empty. It must set every field that holds an object, or the program stops with an
-error.
+Until `בנה` sets them, number fields are zero, text and array fields are empty, and
+[`דילמא`](#empty-references-and-circles) fields are `ליכא`. It must set every other
+field that holds an object, or the program stops with an error.
 
 &lrm;`דידי` refers to the current instance.
 
@@ -685,7 +762,8 @@ Object assignment creates a shared reference:
 &lrm;`א` and `ב` refer to the same object. Changing one changes the other.
 
 The runtime automatically reference-counts strings, objects and arrays. A shared
-object is freed only after the last reference is released.
+object is freed only after the last reference is released. Objects that refer to
+each other in a circle are found and freed as well.
 
 See [examples/people.sugya](examples/people.sugya) and
 [examples/alias.sugya](examples/alias.sugya).
@@ -739,9 +817,8 @@ with `בנה` needs its own, which normally starts by calling the parent's:
 }
 ```
 
-&lrm;`אב.בנה` works even if the parent has only the generated constructor. A class
-cannot be extended so that an object could contain itself, and the shapes of
-`כוותא` cannot be extended.
+&lrm;`אב.בנה` works even if the parent has only the generated constructor. The
+shapes of `כוותא` cannot be extended.
 
 &lrm;`תולדת` and `אב` are reserved words.
 
@@ -824,7 +901,7 @@ members, inheritance and interfaces step by step.
 ### Arrays
 
 &lrm;`סדרא` is a built-in class for arrays that can grow. Every element has the same
-type: integer, text or a class.
+type: integer, text, a class, or another array or map.
 
 ```text
 יהא שמות ליהוי ["אביי", "רבא"]
@@ -838,7 +915,7 @@ type: integer, text or a class.
 
 - `[...]` creates an array from its elements. It cannot be empty.
 - &lrm;`סדרא מנינא()` creates an empty array. A length in the parentheses creates
-  zeros, or empty text for `סדרא מילתא`. Arrays of objects always start empty.
+  zeros, or empty text for `סדרא מילתא`. Other arrays always start empty.
 - &lrm;`א[נ]` reads or assigns an element. The first is number 0.
 - &lrm;`א.מנין()` returns the length.
 - &lrm;`א.הוסף(ערך)` adds an element at the end and returns the new length.
@@ -848,10 +925,95 @@ An array is a shared reference, like an object. An index outside the array, a
 negative length, or `שלוף` on an empty array stops the program with an error.
 
 Arrays can be variables, fields, parameters and return values. They cannot be
-printed, joined, compared or placed inside another array. A literal must fit on
-one line. `סדרא` is a reserved word.
+printed, joined or compared. A literal must fit on one line. `סדרא` is a reserved
+word.
+
+An array of arrays is a table. `לוח[1][0]` is the first element of its second row:
+
+```text
+יהא לוח ליהוי [[1, 2], [3, 4]]
+יהא ריק ליהוי סדרא סדרא מנינא()
+לוח[1][0] ליהוי 5
+```
 
 See [examples/arrays.sugya](examples/arrays.sugya).
+
+### Maps
+
+&lrm;`מילון` ("dictionary") is a built-in class that finds a value by its key. The type
+of the keys comes first, `מילתא` or `מנינא`, and then the type of the values, which
+can be any type:
+
+```text
+יהא גילים ליהוי מילון מילתא מנינא()
+גילים["אביי"] ליהוי 30
+תא שמע(גילים["אביי"])
+כל שם בגו גילים {
+    תא שמע(שם)
+}
+```
+
+- &lrm;`מ[מפתח]` reads a value, and stops the program with an error if there is none.
+- &lrm;`מ[מפתח] ליהוי ערך` adds a key or replaces its value.
+- &lrm;`מ.מצא(מפתח, אחר)` returns the value, or `אחר` if there is none. If the values
+  are objects, `אחר` may be `ליכא`.
+- &lrm;`מ.מכיל(מפתח)` tells whether the key is there.
+- &lrm;`מ.מחק(מפתח)` removes the key, and returns whether it was there.
+- &lrm;`מ.מנין()` returns the number of keys.
+- &lrm;`מ.מפתחות()` returns a new array of the keys.
+
+The keys keep the order in which they were first added. `כל … בגו` goes through the
+keys that exist when the loop starts. A map is a shared reference, like an array.
+`מחק` takes longer in a larger map. `מילון` is a reserved word.
+
+See [examples/maps.sugya](examples/maps.sugya).
+
+### Empty references and circles
+
+A variable or field with the type of a class always holds an object. With `דילמא`
+("perhaps") before the class it may also hold `ליכא` ("there is not"), which is no
+object:
+
+```text
+מינא אדם(מילתא שם, דילמא אדם חבר) {
+}
+
+יהא א ליהוי אדם("אביי", ליכא)
+יהא ב ליהוי אדם("רבא", א)
+א.חבר ליהוי ב
+
+אי א.חבר שאני ליכא {
+    תא שמע(א.חבר.שם)
+}
+```
+
+&lrm;`דילמא` works before a class or an interface, in fields, parameters, results, arrays
+and maps. A `דילמא אדם` can be used wherever an `אדם` is required, but if it is
+`ליכא` at that moment, the program stops with an error. Compare it with `ליכא` first.
+
+&lrm;`ליכא` alone does not say which class is meant, so write the type of such a variable
+before its name:
+
+```text
+יהא דילמא אדם נבחר ליהוי ליכא
+נבחר ליהוי א
+```
+
+A field may name its own class, or one declared later. An object must be possible to
+create, so a class cannot require another object of itself: use `דילמא`, an array or
+a map, or let `בנה` set the field to `דידי`.
+
+&lrm;`שוי` and `שאני` between two objects tell whether they are the same object, and not
+whether their fields are equal.
+
+Objects that refer to each other are freed once nothing else refers to them. The
+program looks for them when it creates objects and the memory in use has doubled
+since the last time, so this may happen later than for other objects. Classes that
+cannot form a circle are never searched.
+
+&lrm;`דילמא` and `ליכא` are reserved words.
+
+See [examples/circles.sugya](examples/circles.sugya).
 
 ### Current object limitations
 
@@ -867,13 +1029,34 @@ The current implementation supports:
 - shared object references
 - automatic reference counting
 - object fields and object arguments/returns with typed signatures
-- arrays of integers, text and objects
+- arrays and maps of any type
+- empty references, and objects that refer to each other
 
 The current implementation does not yet support:
 
 - more than one parent class
-- classes whose objects could contain themselves
-- arrays inside arrays
+
+### Programs of several files
+
+&lrm;`אייתי` with text imports another file. The path starts at the folder of the file
+that contains it:
+
+```text
+לשנא דארמית
+אייתי "library/words.sugya"
+
+תא שמע(רשימה(["אביי", "רבא"]))
+```
+
+All functions, classes, interfaces and constants of that file can then be used as if
+they were written here, so two files cannot declare the same name. An imported file
+may contain only such declarations, and may import other files. A file is read once,
+even if it is imported several times. Imports go at the top, before anything else.
+
+Each file chooses its own syntax, so `לשנא דארמית` belongs at the top of each. An
+error in an imported file names it: `קשיא בקובץ library/words.sugya בשורה 6 — ...`
+
+See [examples/import.sugya](examples/import.sugya).
 
 ## 9. Use the launcher
 
@@ -904,7 +1087,11 @@ ln -s "$PWD/sugya" ~/.local/bin/sugya
 ./sugya run file.sugya
 ```
 
-Compile, link, and execute a program.
+Compile, link, and execute a program. What follows `--` is passed to the program:
+
+```sh
+./sugya run examples/files.sugya -- README.md
+```
 
 ### Generate assembly
 
@@ -1063,7 +1250,7 @@ and final frees.
 | File | Purpose |
 |---|---|
 | `sugya.cpp` | C++ compiler and assembly emitter |
-| `runtime.c` | Allocation, reference counting, text, arrays, mathematics, input, and printing |
+| `runtime.c` | Allocation, reference counting, text, arrays, mathematics, files, input, and printing |
 | `window.c`, `window.h` | The `כוותא` window: components, layout and input |
 | `window_mac.m`, `window_linux.c`, `window_windows.cpp` | Drawing and events on each system |
 | `sugya` | Command-line interface for macOS and Linux |

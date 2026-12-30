@@ -183,6 +183,45 @@ The inner loop runs from beginning to end in **every** round of the outer one.
 
 In nested loops, `פוק` and `זיל` affect only the innermost loop around them.
 
+## Step 7: let the loop count
+
+Counting is so common that there is a shorter way. `מן` means "from" and `עד` means
+"until". Predict the output:
+
+```text
+לשנא דארמית
+כל נ מן 1 עד 4 {
+    תא שמע(נ)
+}
+```
+
+```text
+1
+2
+3
+```
+
+The loop creates `נ`, takes the step, and stops **before** 4. You cannot change `נ`
+yourself, and it does not exist after the loop.
+
+&lrm;`בגו` ("within") goes through the characters of a text. After
+[lesson 10](10-lists.md) you can use it with a list too:
+
+```text
+לשנא דארמית
+כל אות בגו "אבג" {
+    תא שמע(אות)
+}
+```
+
+```text
+א
+ב
+ג
+```
+
+Use `כל כמה ד` when you do not know in advance how many rounds there will be.
+
 ## Common mistake
 
 Using `פוק` outside a loop. The message says exactly that:
@@ -200,6 +239,7 @@ Using `פוק` outside a loop. The message says exactly that:
 
 - A counting loop needs a start, a condition and a step.
 - Create the variable that collects a result before the loop.
+- `כל נ מן 0 עד 5` counts for you, from 0 to 4.
 - &lrm;`פוק` leaves the loop, and `זיל` starts the next round.
 - Control-C stops a program that is stuck.
 
@@ -265,7 +305,16 @@ loop inside a loop.
 9
 ```
 
-Both variables are created at the top, because `יהא` is not allowed in a block.
+With `מן` and `עד` this is shorter:
+
+```text
+לשנא דארמית
+כל שורה מן 1 עד 4 {
+    כל טור מן 1 עד 4 {
+        תא שמע(שורה זימני טור)
+    }
+}
+```
 
 </details>
 

@@ -194,18 +194,19 @@ every number except 0 counts as true.
 
 ## Common mistake
 
-A variable cannot be created inside a block. The message says to declare it
-outside:
+A variable created inside a block exists only until the end of that block. Using it
+afterwards is an error:
 
 ```text
 לשנא דארמית
 אי אין {
     יהא א ליהוי 5
 }
+תא שמע(א)
 ```
 
 ```text
-קשיא בשורה 3 — יש להכריז על משתנים מחוץ לבלוק
+קשיא בשורה 5 — משתנה לא מוכר א
 ```
 
 Create it above the `אי`, and only change it inside:

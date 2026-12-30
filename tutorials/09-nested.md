@@ -142,24 +142,39 @@ person who moves out you want the second.
 
 ## Common mistake
 
-A field can only use a class that is defined above it. The message says that the
-type must be defined earlier:
+Requiring every object to have another of the same class. To create the first person,
+you would already need one:
 
 ```text
 לשנא דארמית
-מינא אדם(כתובת בית) {
-}
-מינא כתובת(מילתא עיר) {
+מינא אדם(מילתא שם, אדם חבר) {
 }
 ```
 
 ```text
-קשיא בשורה 2 — סוג שדה חייב להיות מוגדר קודם: כתובת
+קשיא בשורה 2 — אין דרך ליצור אדם ראשון, כי הוא צריך עצם שעוד לא נוצר. לשדה כזה יש להוסיף דילמא
 ```
 
-Write the small parts first and the larger ones after them. It also follows that a
-class cannot have a field of its own type. Parameters and results of functions have
-no such limit.
+&lrm;`דילמא` ("perhaps") lets the field also be empty, which is written `ליכא` ("there is
+not"):
+
+```text
+לשנא דארמית
+מינא אדם(מילתא שם, דילמא אדם חבר) {
+}
+יהא א ליהוי אדם("אביי", ליכא)
+יהא ב ליהוי אדם("רבא", א)
+אי א.חבר שוי ליכא {
+    א.חבר ליהוי ב
+}
+תא שמע(א.חבר.שם)
+```
+
+```text
+רבא
+```
+
+Using a field that is `ליכא` stops the program with an error, so check it first.
 
 ## Remember
 
@@ -167,7 +182,7 @@ no such limit.
 - Read a chain of dots from its beginning, one step at a time.
 - Change a field inside a shared object to change it for all. Assign a new object to
   change it for one.
-- Define a class above the classes that contain it.
+- &lrm;`דילמא` before a class allows `ליכא`, which is no object.
 
 ## Questions
 

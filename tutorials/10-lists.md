@@ -231,7 +231,8 @@ comma between them.
 - `[...]` creates a list with items, and `סדרא מנינא()` an empty one.
 - Positions go from 0 to `מנין()` minus 1, so loop while `נ זוטר ס.מנין()`.
 - &lrm;`הוסף` adds at the end, and `שלוף` removes from the end.
-- All items have the same type, and a list cannot contain another list.
+- All items have the same type. That can also be a list, as in `[[1, 2], [3, 4]]`.
+- &lrm;`כל שם בגו שמות` goes through a list without positions.
 
 ## Questions
 

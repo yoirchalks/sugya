@@ -70,6 +70,8 @@ jobs:
           $opt = @($env:OPT | Where-Object { $_ })
           $out = (& .\sugya.cmd run examples\hello.sugya @opt) -join "|"
           Check "run: $out" ($LASTEXITCODE -eq 0 -and $out -eq "שלום עולם!|120")
+          $out = (& .\sugya.cmd run examples\import.sugya @opt) -join "|"
+          Check "import: $out" ($LASTEXITCODE -eq 0 -and $out -eq "אביי, רבא, רב פפא.")
           $out = (& .\sugya.cmd asm examples\hello.sugya @opt) -join "|"
           Check "asm" ($LASTEXITCODE -eq 0 -and $out.StartsWith("OPTION CASEMAP:NONE") -and $out.TrimEnd("|").EndsWith("END"))
           # A Hebrew name with a space, built and then run on its own.
@@ -80,6 +82,9 @@ jobs:
           Check "built program: $out" ($out -eq "שלום עולם!|120")
           & .\sugya.cmd build "שלום א.sugya" @opt
           Check "build refuses to overwrite" ($LASTEXITCODE -eq 1)
+          Set-Content args.sugya "אייתי עלמא`nתא שמע(`"|`".חבר(עלמא.ארגומנטים()))"
+          $out = (& .\sugya.cmd run args.sugya @opt -- "א ב" x) -join "|"
+          Check "arguments: $out" ($LASTEXITCODE -eq 0 -and $out -eq "א ב|x")
           Set-Content fail.sugya "תא שמע(1 / 0)"
           & .\sugya.cmd run fail.sugya @opt
           Check "runtime error status" ($LASTEXITCODE -eq 1)

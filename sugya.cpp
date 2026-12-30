@@ -3,11 +3,14 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib,"shell32")
 #endif
 #include <iostream>
 #include <string>
 #include <sstream>
 #include <fstream>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <vector>
@@ -364,7 +367,8 @@ struct WindowsX86: X86 {
     int callReserve=0, callArguments=0;
     set<string> moduleCalls; // functions of imported modules
     string symbol(string name) override {
-        if(name.rfind("sugya_window_",0)==0 || name.rfind("sugya_math_",0)==0) moduleCalls.insert(name);
+        for(string family:{"sugya_window_","sugya_math_","sugya_world_","sugya_file_","sugya_map_"})
+            if(name.rfind(family,0)==0) moduleCalls.insert(name);
         return name;
     }
     string argumentRegister(int i) {
@@ -466,6 +470,9 @@ struct WindowsX86: X86 {
             "EXTERN sugya_object:PROC\n"
             "EXTERN sugya_ready:PROC\n"
             "EXTERN sugya_retain:PROC\n"
+            "EXTERN sugya_retain_maybe:PROC\n"
+            "EXTERN sugya_present:PROC\n"
+            "EXTERN sugya_same:PROC\n"
             "EXTERN sugya_release:PROC\n"
             "EXTERN sugya_copy:PROC\n"
             "EXTERN sugya_join:PROC\n"
@@ -754,16 +761,25 @@ struct Arm64: Target {
 struct Compiler {
     Target& target;
     explicit Compiler(Target& t): target(t) {}
-    map<string,int> slots;
+    map<string,int> slots;  // variables that exist at this point
+    int variables=0;        // slots used so far by the function being emitted
     vector<string> tokens;
     size_t pos = 0;
     int line = 0, serial = 0;
-    struct Block { string start, end; int line; bool hasElse=false, before=false, thenReturns=false; };
+    struct Block {
+        string start, end; // start is where זיל goes, and is empty if not a loop
+        int line;
+        bool hasElse=false, before=false, thenReturns=false;
+        string top="", counter=""; // of כל נ: where a round starts, and what counts
+        vector<string> names={}, held={}; // variables of one round, and of all rounds
+    };
     vector<Block> blocks;
     ostringstream literals;
 
-    // A type is a number, מילתא, a class name, or סדרא followed by one of these.
-    // Only text, objects and arrays are counted references.
+    // A type is a number, מילתא, a class name, סדרא followed by any type, or מילון
+    // followed by the type of its keys, which is מנינא or מילתא, and any type.
+    // דילמא before a class is that object or ליכא, which is a null reference.
+    // All but numbers are counted references.
     using Type=string;
     struct Method { string runtime; vector<Type> args; Type returns; };
     const Type integer="מנינא", textual="מילתא";
@@ -775,11 +791,14 @@ struct Compiler {
         integer,signedInteger,unsignedInteger,shortInteger,longInteger,
         floating,doubleFloating,decimal,fixedPoint
     };
-    const Type arrayPrefix="סדרא ";
+    const Type arrayPrefix="סדרא ", mapPrefix="מילון ", maybePrefix="דילמא ";
+    const Type nothing="ליכא"; // the type of ליכא itself, which fits any דילמא
     // Built-in objects, whose names exist only in a file that imports them. There
     // is one of each, so the value itself is empty.
-    const Type window="כוותא", events="אירועים", mathematics="חושבנא";
-    bool importable(const string& name) { return name==window || name==events || name==mathematics; }
+    const Type window="כוותא", events="אירועים", mathematics="חושבנא", world="עלמא", files="כתבא";
+    bool importable(const string& name) {
+        return name==window || name==events || name==mathematics || name==world || name==files;
+    }
     set<Type> imported;
     // Built-in classes that come with the window. A program may define its own
     // class or function with the same name instead.
@@ -874,8 +893,7 @@ struct Compiler {
     }
     // Built-in functions take whole numbers of any type, but never drop a fraction.
     bool accepts(const Type& actual,const Type& required) {
-        return actual==required || (integral(actual) && integral(required)) ||
-            (numeric(actual) && required==doubleFloating);
+        return numeric(actual) && numeric(required) && (integral(actual) || !integral(required));
     }
     // A position or a length.
     void wholeNumber() {
@@ -890,10 +908,26 @@ struct Compiler {
     }
     bool managed(const Type& t) { return !numeric(t); }
     bool isArray(const Type& t) { return t.rfind(arrayPrefix,0)==0; }
-    // The element type of an array, or the type itself.
-    Type element(const Type& t) { return isArray(t)?t.substr(arrayPrefix.size()):t; }
+    bool isMap(const Type& t) { return t.rfind(mapPrefix,0)==0; }
+    Type keyType(const Type& map) {
+        return map.substr(mapPrefix.size(),map.find(' ',mapPrefix.size())-mapPrefix.size());
+    }
+    // The type of what an array or map holds, or the type itself.
+    Type element(const Type& t) {
+        if(isMap(t)) return t.substr(mapPrefix.size()+keyType(t).size()+1);
+        return isArray(t)?t.substr(arrayPrefix.size()):t;
+    }
+    bool isMaybe(const Type& t) { return t.rfind(maybePrefix,0)==0; }
+    // The type of the object, if there is one.
+    Type certain(const Type& t) { return isMaybe(t)?t.substr(maybePrefix.size()):t; }
+    bool isObject(const Type& t) { return classes.count(t) || interfaces.count(t); }
+    // What remains after all arrays, maps and דילמא.
+    Type innermost(Type t) {
+        while(isArray(t) || isMap(t) || isMaybe(t)) t=isMaybe(t)?certain(t):element(t);
+        return t;
+    }
     bool known(const Type& t) {
-        Type base=element(t);
+        Type base=innermost(t);
         return numeric(base) || base==textual || classes.count(base) ||
             interfaces.count(base) || imported.count(base) || isComplex(base);
     }
@@ -907,10 +941,17 @@ struct Compiler {
     }
     Type typeName() {
         string name=next();
-        if(name!="סדרא") return name;
-        name=next();
-        if(name=="סדרא") throw runtime_error("אין סדרא בתוך סדרא");
-        return arrayPrefix+name;
+        if(name=="סדרא") return arrayPrefix+typeName();
+        if(name=="דילמא") {
+            Type type=typeName();
+            if(numeric(type) || isComplex(type) || type==textual || type!=innermost(type) || imported.count(type))
+                throw runtime_error("דילמא מתאים רק למינא או לתנאי, ולא ל"+type);
+            return maybePrefix+type;
+        }
+        if(name!="מילון") return name;
+        Type key=next();
+        if(key!=integer && key!=textual) throw runtime_error("מפתח של מילון הוא מנינא או מילתא, ולא "+key);
+        return mapPrefix+key+" "+typeName();
     }
     // A field marked צניעא is private to the class that declares it.
     struct Variable { string name; Type type; string privateTo=""; };
@@ -937,12 +978,36 @@ struct Compiler {
     // must match exactly, since a subclass array cannot accept a parent object.
     bool fits(Type actual,const Type& required) {
         if(numeric(actual) && numeric(required)) return true;
+        if(isMaybe(required)) return actual==nothing || fits(certain(actual),certain(required));
         for(;!actual.empty();actual=parentOf(actual)) {
             if(actual==required) return true;
             auto found=declared.find(actual);
             if(found!=declared.end() && found->second.interfaces.count(required)) return true;
         }
         return false;
+    }
+    // Whether the result can be given where a type is required. A דילמא can stand
+    // for its object, and then the program checks that there is one. A number is
+    // converted, so this must directly follow the expression.
+    bool accept(const Type& actual,const Type& required) {
+        if(fits(actual,required)) { convert(actual,required); return true; }
+        if(!isMaybe(actual) || !fits(certain(actual),required)) return false;
+        present();
+        return true;
+    }
+    void present() {
+        target.resultArgument();
+        target.runtime("sugya_present");
+    }
+    // The nearest type that two values share, or empty if there is none.
+    Type common(const Type& a,const Type& b) {
+        if(a==nothing || b==nothing) {
+            const Type& other=a==nothing?b:a;
+            return isObject(other)?maybePrefix+other:isMaybe(other) || other==nothing?other:"";
+        }
+        Type shared=certain(a);
+        while(!shared.empty() && !fits(certain(b),shared)) shared=parentOf(shared);
+        return !shared.empty() && (isMaybe(a) || isMaybe(b))?maybePrefix+shared:shared;
     }
     // The function that a class uses for a method, its own or an inherited one.
     string findMethod(const Type& type,const string& member) {
@@ -998,11 +1063,11 @@ struct Compiler {
         }
         return result;
     }
-    // Objects are counted, so an object that could hold itself would never be freed.
-    // A field may also hold any subclass of its type, or any class that implements it.
+    // Whether objects of a class can lead to an object of another. A field may also
+    // hold any subclass of its type, or any class that implements it.
     bool reaches(const Type& from,const Type& goal,set<Type>& seen) {
         for(auto& field:classes.at(from)) for(auto& c:declared) {
-            if(!fits(c.first,element(field.type))) continue;
+            if(!fits(c.first,innermost(field.type))) continue;
             if(c.first==goal) return true;
             if(seen.insert(c.first).second && reaches(c.first,goal,seen)) return true;
         }
@@ -1017,13 +1082,47 @@ struct Compiler {
         for(size_t i=1;same && i<own.args.size();++i) same=own.args[i].type==base.args[i].type;
         if(!same) throw runtime_error("החתימה של "+name+" שונה מזו של "+replaced);
     }
+    // Classes whose objects can lead back to themselves. Counting references may
+    // not free these, so the runtime also looks for circles of them.
+    set<Type> cyclic;
+    // The generated constructor needs an object for each field that has to hold one,
+    // so a class that needs itself could never be created. בנה may use דידי instead.
+    void checkCreation() {
+        set<Type> possible;
+        for(size_t before=string::npos;before!=possible.size();) {
+            before=possible.size();
+            for(auto& item:declared) {
+                bool ready=true;
+                if(constructorOwner(item.first).empty()) for(auto& field:classes.at(item.first)) {
+                    if(!declared.count(field.type)) continue;
+                    bool any=false;
+                    for(auto& type:possible) any=any || fits(type,field.type);
+                    ready=ready && any;
+                }
+                if(ready) possible.insert(item.first);
+            }
+        }
+        for(auto& item:declared) if(!possible.count(item.first)) {
+            line=item.second.line;
+            throw runtime_error("אין דרך ליצור "+item.first+" ראשון, כי הוא צריך עצם שעוד לא נוצר. לשדה כזה יש להוסיף דילמא");
+        }
+    }
     void checkClasses() {
+        for(auto& item:declared) {
+            // Fields may name classes declared later. Those of the parent come first.
+            line=item.second.line;
+            auto& fields=classes.at(item.first);
+            size_t own=item.second.parent.empty()?0:classes.at(item.second.parent).size();
+            for(size_t i=own;i<fields.size();++i)
+                if(!known(fields[i].type)) throw runtime_error("סוג לא מוכר "+innermost(fields[i].type));
+        }
+        checkCreation();
         for(auto& item:declared) {
             const Type& type=item.first;
             const string& parent=item.second.parent;
             line=item.second.line;
             set<Type> seen;
-            if(reaches(type,type,seen)) throw runtime_error(type+" עלול להכיל את עצמו");
+            if(reaches(type,type,seen)) cyclic.insert(type);
             for(auto& f:functions) {
                 size_t dot=f.first.find('.');
                 if(!f.second.abstract || !item.second.interfaces.count(f.first.substr(0,dot))) continue;
@@ -1085,20 +1184,20 @@ struct Compiler {
         static const set<string> others={"=",".","[","(","+","-"};
         return tokens.size()>1 && tokens[0]=="קבוע" && !others.count(tokens[1]);
     }
-    map<string,Type> constantTypes; // of those declared with a type of number
+    map<string,Type> constantTypes; // of those declared with a type
     void recordConstant() {
         static const set<string> simple={"(",")","+","-","*","/","%","==","!=","<",">","<=",">=","&&","||","!","צרף","אין","לאו"};
-        bool typed=tokens.size()>2 && numericTypes.count(tokens[1]) && tokens[2]!="=";
-        string name=tokens[1+typed];
-        if(tokens.size()<size_t(4+typed) || constants.count(name)) return;
-        vector<string> value(tokens.begin()+3+typed,tokens.end());
+        size_t equals=find(tokens.begin(),tokens.end(),"=")-tokens.begin();
+        if(equals<2 || equals+1>=tokens.size() || constants.count(tokens[equals-1])) return;
+        string name=tokens[equals-1];
+        vector<string> value(tokens.begin()+equals+1,tokens.end());
         for(auto& token:value) {
             auto known=constants.find(token);
             if(token[0]!='"' && !isdigit((unsigned char)token[0]) && !simple.count(token) &&
                (known==constants.end() || known->second.empty())) { value.clear(); break; }
         }
         constants[name]=value;
-        if(typed) constantTypes[name]=tokens[1];
+        if(equals==3) constantTypes[name]=tokens[1];
     }
     Type constant(string name) {
         auto value=constants.at(name);
@@ -1140,6 +1239,7 @@ struct Compiler {
         // The order is that of the fields in window.c. The space keeps the color
         // out of reach, since צבע() sets it.
         for(auto& item:own) {
+            if(classes.count(item.first) || interfaces.count(item.first) || functions.count(item.first)) continue;
             shapes.insert(item.first);
             auto& fields=classes[item.first]=common;
             fields.insert(fields.end(),item.second.begin(),item.second.end());
@@ -1169,18 +1269,16 @@ struct Compiler {
     void fieldValues(const vector<Variable>& fields) {
         for(size_t i=0;i<fields.size();++i) {
             if(i) expect(",");
-            Type type=expr();
-            if(!fits(type,fields[i].type)) throw runtime_error("סוג שדה שגוי "+fields[i].name);
-            convert(type,fields[i].type);
+            if(!accept(expr(),fields[i].type)) throw runtime_error("סוג שדה שגוי "+fields[i].name);
             target.push();
         }
         expect(")");
     }
     // Create an object from the saved field values. The upper half of the mask
-    // holds the class.
+    // holds the class, and bit 30 tells whether it can be part of a circle.
     void createObject(const Type& type) {
         auto& fields=classes.at(type);
-        long long mask=(long long)declared.at(type).id<<32;
+        long long mask=(long long)declared.at(type).id<<32|(long long)cyclic.count(type)<<30;
         for(size_t i=0;i<fields.size();++i) if(managed(fields[i].type)) mask|=1LL<<i;
         target.argument(0,fields.size());
         target.argument(1,mask);
@@ -1196,10 +1294,11 @@ struct Compiler {
             createObject(type);
             return;
         }
-        // Until בנה sets them, fields are zero, empty text or an empty array. There
-        // is no empty object, so sugya_ready checks that none is missing.
-        bool objects=false;
-        for(auto& field:fields) {
+        // Until בנה sets them, fields are zero, empty text, an empty array or ליכא.
+        // There is no empty object, so sugya_ready checks that none is missing.
+        long long required=0;
+        for(size_t i=0;i<fields.size();++i) {
+            auto& field=fields[i];
             if(field.type==textual) {
                 string label="Lstr"+to_string(++serial);
                 literals<<target.literal(label,"");
@@ -1209,8 +1308,9 @@ struct Compiler {
                 target.argument(0,0);
                 target.argument(1,managed(element(field.type)));
                 target.runtime("sugya_array");
-            } else {
-                objects=objects||managed(field.type);
+            } else if(isMap(field.type)) newMap(field.type);
+            else {
+                if(managed(field.type) && !isMaybe(field.type)) required|=1LL<<i;
                 target.number(0);
             }
             target.push();
@@ -1219,16 +1319,57 @@ struct Compiler {
         target.push();
         callFunction(owner+".בנה",true);
         target.pop();
-        if(objects) {
+        if(required) {
             target.resultArgument();
+            target.argument(1,required);
             target.runtime("sugya_ready");
         }
+    }
+    void newMap(const Type& type) {
+        target.argument(0,keyType(type)==textual);
+        target.argument(1,managed(element(type)));
+        target.runtime("sugya_map_new");
+    }
+    // מילון has been read: its types follow.
+    Type createMap() {
+        --pos;
+        Type type=typeName();
+        if(!known(type)) throw runtime_error("סוג לא מוכר "+innermost(type));
+        expect("("); expect(")");
+        newMap(type);
+        return type;
+    }
+    // The map is an owned result. The runtime consumes it and any key or value.
+    Type mapMethod(const Type& type,string name) {
+        const Type key=keyType(type), value=element(type);
+        const map<string,Method> methods={
+            {"מנין",{"length",{},integer}},
+            {"מכיל",{"contains",{key},integer}},
+            {"מחק",{"remove",{key},integer}},
+            {"מצא",{"find",{key,value},value}},
+            {"מפתחות",{"keys",{},arrayPrefix+key}}
+        };
+        if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+type+"."+name);
+        target.push();
+        if(name=="מצא" && isObject(value)) {
+            // The alternative may be ליכא, and then so may the result.
+            Type actual=expr();
+            if((numeric(actual) && !accepts(actual,key)) || !accept(actual,key)) throw runtime_error("סוג ארגומנט שגוי, נדרש "+key);
+            target.push();
+            if(!take(",")) throw runtime_error("מספר ארגומנטים שגוי "+name);
+            Type other=expr(), result=fits(other,value)?value:maybePrefix+value;
+            if(!fits(other,result)) throw runtime_error("סוג ארגומנט שגוי, נדרש "+result);
+            target.push();
+            if(!take(")")) throw runtime_error("מספר ארגומנטים שגוי "+name);
+            return finishCall("sugya_map_find",3,result);
+        }
+        return runtimeCall(name,"sugya_map_",methods.at(name),1);
     }
     // סדרא has been read: an element type and an optional initial length follow.
     Type createArray() {
         --pos;
         Type type=typeName(), item=element(type);
-        if(!known(type)) throw runtime_error("סוג לא מוכר "+item);
+        if(!known(type)) throw runtime_error("סוג לא מוכר "+innermost(item));
         expect("(");
         if(take(")")) target.number(0);
         else {
@@ -1245,15 +1386,13 @@ struct Compiler {
     Type arrayLiteral() {
         if(peek()=="]") throw runtime_error("סדרא ריקה צריכה סוג, כגון סדרא מנינא()");
         Type item=expr();
-        if(isArray(item)) throw runtime_error("אין סדרא בתוך סדרא");
         target.resultArgument();
         target.argument(1,managed(item));
         target.runtime("sugya_array_of");
         while(take(",")) {
             target.push();
             // Different subclasses make an array of the nearest class they share.
-            Type actual=expr(), shared=item;
-            while(!shared.empty() && !fits(actual,shared)) shared=parentOf(shared);
+            Type actual=expr(), shared=common(item,actual);
             if(shared.empty()) throw runtime_error("סוג איבר שגוי, נדרש "+item);
             item=shared;
             convert(actual,item);
@@ -1261,6 +1400,7 @@ struct Compiler {
             target.runtime("sugya_extend");
         }
         expect("]");
+        if(item==nothing) throw runtime_error(untyped);
         return arrayPrefix+item;
     }
     // The array is an owned result, and the runtime consumes it.
@@ -1268,9 +1408,7 @@ struct Compiler {
         Type item=element(type);
         if(name=="הוסף") {
             target.push();
-            Type actual=expr();
-            if(!fits(actual,item)) throw runtime_error("סוג איבר שגוי, נדרש "+item);
-            convert(actual,item);
+            if(!accept(expr(),item)) throw runtime_error("סוג איבר שגוי, נדרש "+item);
             expect(")");
             target.joinArguments(0);
             target.runtime("sugya_add");
@@ -1389,8 +1527,26 @@ struct Compiler {
             {"סינוס",{{{"sine",{integer,integer},integer}}}},
             {"קוסינוס",{{{"cosine",{integer,integer},integer}}}}
         };
-        const Forms& methods=module==mathematics?mathForms:module==events?eventForms:windowForms;
-        const string family=module==mathematics?"sugya_math_":"sugya_window_";
+        const Forms worldForms={
+            {"ארגומנטים",{{{"arguments",{},texts}}}},
+            {"שורה",{{{"line",{},textual}}}},
+            {"נשאר",{{{"more",{},integer}}}},
+            {"סביבה",{{{"variable",{textual},textual}}}},
+            {"זמן",{{{"time",{},integer}}}},
+            {"שגיאה",{{{"error",{textual},integer}}}},
+            {"סיים",{{{"exit",{integer},integer}}}}
+        };
+        const Forms fileForms={
+            {"קרא",{{{"read",{textual},textual}}}},
+            {"כתוב",{{{"write",{textual,textual},integer}}}},
+            {"הוסף",{{{"append",{textual,textual},integer}}}},
+            {"קיים",{{{"exists",{textual},integer}}}},
+            {"מחק",{{{"remove",{textual},integer}}}}
+        };
+        const Forms& methods=module==mathematics?mathForms:module==events?eventForms:
+            module==world?worldForms:module==files?fileForms:windowForms;
+        const string family=module==mathematics?"sugya_math_":module==world?"sugya_world_":
+            module==files?"sugya_file_":"sugya_window_";
         if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+module+"."+name);
         vector<Type> args;
         if(!take(")")) {
@@ -1432,8 +1588,8 @@ struct Compiler {
         for(size_t i=0;i<m.args.size();++i) {
             if(peek()==")" || (i && !take(","))) throw runtime_error("מספר ארגומנטים שגוי "+name);
             Type actual=expr();
-            if(!accepts(actual,m.args[i])) throw runtime_error("סוג ארגומנט שגוי, נדרש "+m.args[i]);
-            convert(actual,m.args[i]);
+            if((numeric(actual) && !accepts(actual,m.args[i])) || !accept(actual,m.args[i]))
+                throw runtime_error("סוג ארגומנט שגוי, נדרש "+m.args[i]);
             target.push();
         }
         if(!take(")")) throw runtime_error("מספר ארגומנטים שגוי "+name);
@@ -1457,23 +1613,34 @@ struct Compiler {
         Type type=primary();
         chainEnd=string::npos;
         if(pos!=last || calledInChain) throw runtime_error("יעד השמה לא חוקי");
+        if(isMaybe(type)) { present(); type=certain(type); }
         target.push();
         ++pos;
+        bool mapped=false;
         if(indexed) {
-            if(!isArray(type)) throw runtime_error("אין איברים לסוג "+type);
+            if(!isArray(type) && !isMap(type)) throw runtime_error("אין איברים לסוג "+type);
+            mapped=isMap(type);
+            index(type);
             type=element(type);
-            wholeNumber();
-            expect("]");
         } else target.number((fieldOffset(type,identifier())-16)/8);
         target.push();
         expect("=");
         Type actual=expr();
-        if(!fits(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
-        convert(actual,type);
+        if(!accept(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
         target.push();
         target.prepareCall(3);
         for(int i=2;i>=0;--i) target.popArgument(i);
-        target.runtime(indexed?"sugya_set":"sugya_set_field");
+        target.runtime(mapped?"sugya_map_set":indexed?"sugya_set":"sugya_set_field");
+    }
+    // [ has been read: a position, or a key of a map.
+    void index(const Type& container) {
+        if(!isMap(container)) wholeNumber();
+        else {
+            Type actual=expr(), key=keyType(container);
+            if(integral(actual) && key==integer) convert(actual,key);
+            else if(actual!=key) throw runtime_error("סוג מפתח שגוי, נדרש "+key);
+        }
+        expect("]");
     }
     // Release the object saved on top of the stack, keeping the result.
     void releaseSaved() {
@@ -1497,9 +1664,8 @@ struct Compiler {
         if (!take(")")) {
             do {
                 Type type=expr();
-                if(count<f.args.size() && !fits(type,f.args[count].type))
+                if(count<f.args.size() && !accept(type,f.args[count].type))
                     throw runtime_error("סוג ארגומנט שגוי "+f.args[count].name);
-                if(count<f.args.size()) convert(type,f.args[count].type);
                 target.push(); ++count;
             } while (take(","));
             expect(")");
@@ -1515,7 +1681,7 @@ struct Compiler {
         string name=next();
         unsigned char c=name[0];
         if (!(isalpha(c)||c=='_'||c>=128) || name=="יהא" || name=="הדרן" ||
-            name=="תא" || name=="כל" || name=="אי" || name=="מהלך" || name=="אמר" || name=="הדר" || name=="ואי" || name=="פוק" || name=="זיל" || name=="אין" || name=="לאו" || name=="בעי" || name=="צרף" || name=="מינא" || name=="סדרא" || name=="תולדת" || name=="אב" || name=="צניעא" || name=="תנאי" || name=="מקיים")
+            name=="תא" || name=="כל" || name=="אי" || name=="מהלך" || name=="אמר" || name=="הדר" || name=="ואי" || name=="פוק" || name=="זיל" || name=="אין" || name=="לאו" || name=="בעי" || name=="צרף" || name=="מינא" || name=="סדרא" || name=="מילון" || name=="דילמא" || name=="ליכא" || name=="תולדת" || name=="אב" || name=="צניעא" || name=="תנאי" || name=="מקיים")
             throw runtime_error("שם לא חוקי");
         return name;
     }
@@ -1639,6 +1805,108 @@ struct Compiler {
             target.pop();
         }
     }
+    void checkNew(const string& name) {
+        if ((classes.count(name) && !shapes.count(name)) || interfaces.count(name) || slots.count(name) || imported.count(name)) throw runtime_error("משתנה כבר קיים");
+    }
+    // Give the result to a new variable, which lives until its block ends.
+    void declareVariable(const string& name,const Type& type) {
+        types[name]=type;
+        int offset=8*(++variables);
+        slots[name]=offset;
+        target.store(offset,{},false);
+        if(!blocks.empty()) blocks.back().names.push_back(name);
+    }
+    void releaseVariables(const vector<string>& names) {
+        for(auto& name:names) if(managed(types.at(name))) {
+            target.variableArgument(slot(name));
+            target.runtime("sugya_release");
+        }
+    }
+    void forget(vector<string>& names) {
+        for(auto& name:names) { slots.erase(name); types.erase(name); fixed.erase(name); }
+        names.clear();
+    }
+    // The end of a block: its variables exist no longer.
+    void leaveScope(vector<string>& names) {
+        releaseVariables(names);
+        forget(names);
+    }
+    // כל has been read: a name, then either מן and עד, or בגו. The limit and the
+    // array are evaluated once. Their names have a space, so no program can use them.
+    void countedLoop() {
+        string name=identifier(), id=to_string(++serial);
+        string counter=name, limit="עד "+id, list="בגו "+id;
+        checkNew(name);
+        bool range=take("מן");
+        Type type=integer;
+        Block block{"Lnext"+id,"Lend"+id,line,false,returned};
+        if(range) {
+            wholeNumber();
+            target.push();
+            expect("עד");
+            wholeNumber();
+            declareHeld(block,limit,integer);
+            target.pop();
+        } else {
+            if(!take("בגו")) throw runtime_error("ציפיתי ל־כמה, מן או בגו");
+            type=expr();
+            if(type==textual) {
+                // Splitting once is faster than finding each position from the start.
+                target.push();
+                string label="Lstr"+id;
+                literals<<target.literal(label,"");
+                target.stringArgument(label);
+                target.runtime("sugya_copy");
+                target.joinArguments(0);
+                target.runtime("sugya_text_split");
+                type=arrayPrefix+textual;
+            } else if(isMap(type)) {
+                // The keys at this moment.
+                target.resultArgument();
+                target.runtime("sugya_map_keys");
+                type=arrayPrefix+keyType(type);
+            }
+            if(!isArray(type)) throw runtime_error("אין איברים לסוג "+type);
+            declareHeld(block,list,type);
+            counter="מקום "+id;
+            target.number(0);
+        }
+        declareHeld(block,counter,integer);
+        fixed.insert(name);
+        block.top="Lloop"+id;
+        block.counter=counter;
+        target.label(block.top);
+        target.load(slot(counter));
+        target.push();
+        if(range) target.load(slot(limit));
+        else {
+            // The length may change during the loop.
+            target.load(slot(list));
+            retain();
+            target.resultArgument();
+            target.runtime("sugya_length");
+        }
+        target.popOperands();
+        target.compare("<");
+        target.branch(false,block.end);
+        blocks.push_back(block);
+        if(!range) {
+            target.load(slot(list));
+            retain();
+            target.push();
+            target.load(slot(counter));
+            target.joinArguments(0);
+            target.runtime("sugya_get");
+            declareVariable(name,element(type));
+        }
+    }
+    void declareHeld(Block& block,const string& name,const Type& type) {
+        types[name]=type;
+        slots[name]=8*(++variables);
+        target.store(slots[name],{},false);
+        block.held.push_back(name);
+    }
+    const string untyped="ליכא לבדו אינו קובע סוג. יש לכתוב אותו, כגון: יהא דילמא אדם א ליהוי ליכא";
     // Whether the last primary ended in a call and so may stand as a statement.
     bool called=false;
     // Whether any link of the last chain was a call.
@@ -1681,6 +1949,8 @@ struct Compiler {
                 target.stringArgument(label);
                 target.runtime("sugya_copy");
             } else if (t=="סדרא") { type=createArray(); owned=true; }
+            else if (t=="מילון") { type=createMap(); owned=true; }
+            else if (t==nothing) { target.number(0); type=nothing; owned=true; }
             else if (t=="[") { type=arrayLiteral(); owned=true; }
             else if (t=="בעי") {
                 expect("("); expect(")");
@@ -1733,14 +2003,13 @@ struct Compiler {
             text.clear();
             if(take("[")) {
                 bool character=type==textual;
-                if(!character && !isArray(type)) throw runtime_error("אין איברים לסוג "+type);
+                if(!character && !isArray(type) && !isMap(type)) throw runtime_error("אין איברים לסוג "+type);
                 // The index may replace the variable or field holding the array.
                 if(!owned) retain();
                 target.push();
-                wholeNumber();
-                expect("]");
+                index(type);
                 target.joinArguments(0);
-                target.runtime(character?"sugya_text_at":"sugya_get");
+                target.runtime(character?"sugya_text_at":isMap(type)?"sugya_map_get":"sugya_get");
                 type=element(type);
                 owned=managed(type);
                 variable=call=false;
@@ -1748,6 +2017,7 @@ struct Compiler {
             }
             expect(".");
             string member=identifier();
+            if(isMaybe(type)) { present(); type=certain(type); }
             if(imported.count(type)) {
                 expect("(");
                 if(owned) { target.resultArgument(); target.runtime("sugya_release"); }
@@ -1759,9 +2029,9 @@ struct Compiler {
                 type=shapeMethod(member);
                 owned=false;
                 call=anyCall=true;
-            } else if((isArray(type) || type==textual) && take("(")) {
+            } else if((isArray(type) || isMap(type) || type==textual) && take("(")) {
                 if(!owned) retain();
-                type=type==textual?textMethod(member):arrayMethod(type,member);
+                type=type==textual?textMethod(member):isMap(type)?mapMethod(type,member):arrayMethod(type,member);
                 owned=managed(type);
                 call=anyCall=true;
             } else if(take("(")) {
@@ -1781,7 +2051,7 @@ struct Compiler {
                 if(owned) target.push();
                 target.loadField(offset);
                 if(owned) {
-                    if(managed(type)) retain();
+                    if(managed(type)) retain(isMaybe(type));
                     releaseSaved();
                     owned=managed(type);
                 }
@@ -1789,15 +2059,27 @@ struct Compiler {
             }
             variable=false;
         }
-        if(managed(type) && !owned) retain();
+        if(managed(type) && !owned) retain(isMaybe(type));
         called=call;
         calledInChain=anyCall;
         literal=text;
         return type;
     }
-    void retain() {
+    // Without maybe, a null reference is a field that בנה has not set yet.
+    void retain(bool maybe=false) {
         target.resultArgument();
-        target.runtime("sugya_retain");
+        target.runtime(maybe?"sugya_retain_maybe":"sugya_retain");
+    }
+    // Objects are equal if they are the same one. An object that is always there
+    // cannot be compared with ליכא, since its variable probably lacks a דילמא.
+    void checkComparable(const Type& a,const Type& b) {
+        const Type& other=a==nothing?b:a;
+        if((a==nothing || b==nothing) && isObject(other))
+            throw runtime_error("כאן תמיד יש "+other+". כדי שיהיה אפשר ליכא, הסוג צריך להיות דילמא "+other);
+        Type x=certain(a), y=certain(b);
+        bool related=a==nothing || b==nothing?isMaybe(other) || other==nothing:
+            isObject(x) && isObject(y) && (fits(x,y) || fits(y,x) || interfaces.count(x) || interfaces.count(y));
+        if(!related) throw runtime_error("אין להשוות "+a+" עם "+b);
     }
     // The result type of an expression. References are owned by the consumer.
     Type expr(int minPrec=1) {
@@ -1833,6 +2115,16 @@ struct Compiler {
                 target.number(0);
                 target.popOperands();
                 target.compare(op);
+                type=integer;
+                continue;
+            }
+            if ((op=="==" || op=="!=") && (type==nothing || isObject(certain(type)))) {
+                next();
+                target.push();
+                checkComparable(type,expr(prec+1));
+                target.joinArguments(0);
+                target.runtime("sugya_same");
+                if(op=="!=") target.invert();
                 type=integer;
                 continue;
             }
@@ -1879,9 +2171,7 @@ struct Compiler {
         target.line(line);
         if (take("הדר")) {
             if (current.empty()) throw runtime_error("הדר מחוץ לפעולה");
-            Type type=expr();
-            if(!fits(type,functions.at(current).returns)) throw runtime_error("סוג החזרה שגוי, נדרש "+functions.at(current).returns);
-            convert(type,functions.at(current).returns);
+            if(!accept(expr(),functions.at(current).returns)) throw runtime_error("סוג החזרה שגוי, נדרש "+functions.at(current).returns);
             cleanup();
             returned=true;
             target.leave();
@@ -1901,6 +2191,7 @@ struct Compiler {
             if (blocks.empty() || !blocks.back().start.empty() || blocks.back().hasElse)
                 throw runtime_error("ואי לאו ללא אי מתאים");
             auto& b=blocks.back();
+            leaveScope(b.names);
             string done="Ldone"+to_string(++serial);
             target.jump(done);
             target.label(b.end);
@@ -1913,15 +2204,35 @@ struct Compiler {
             auto it=blocks.rbegin();
             while (it!=blocks.rend() && it->start.empty()) ++it;
             if (it==blocks.rend()) throw runtime_error("מחוץ ללולאה");
+            for (auto inner=blocks.rbegin();;++inner) {
+                releaseVariables(inner->names);
+                if (inner==it) break;
+            }
             target.jump(stop?it->end:it->start);
         } else if (take("הדרן")) {
             if (blocks.empty()) throw runtime_error("הדרן ללא פתיחה");
             auto b=blocks.back(); blocks.pop_back();
-            if (!b.start.empty()) target.jump(b.start);
+            leaveScope(b.names);
+            if (!b.counter.empty()) {
+                target.label(b.start);
+                target.load(slot(b.counter));
+                target.push();
+                target.number(1);
+                target.popOperands();
+                target.arithmetic("+");
+                target.store(slot(b.counter),{},false);
+                target.jump(b.top);
+            } else if (!b.start.empty()) target.jump(b.start);
             target.label(b.end);
+            leaveScope(b.held);
             returned=b.before || (b.hasElse && b.thenReturns && returned);
         } else if (peek()=="כל" || peek()=="אי") {
             bool loop=next()=="כל";
+            if (loop && peek()!="כמה") {
+                countedLoop();
+                if (!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
+                return;
+            }
             if (loop) {
                 expect("כמה");
                 // כל כמה ש runs once in each round of the loop around it, which is
@@ -1950,15 +2261,11 @@ struct Compiler {
             bool constant=startsConstant();
             if(constant) ++pos;
             bool declare=constant || take("יהא");
+            // The type may come before the name, as in a parameter.
+            Type wanted;
+            if(declare && pos+1<tokens.size() && tokens[pos+1]!="=") wanted=typeName();
             size_t start=pos;
             bool parent=!declare && peek()=="אב"; // only its methods, below
-            Type declaredType;
-            bool explicitType=false;
-            if(declare && numericTypes.count(peek()) && pos+1<tokens.size() &&
-               tokens[pos+1]!="=") {
-                declaredType=next();
-                explicitType=true;
-            }
             string name=parent?next():identifier();
             vector<string> path;
             if(!declare) while(take(".")) path.push_back(identifier());
@@ -1988,27 +2295,33 @@ struct Compiler {
                 repeated.insert(repeated.begin(),"=");
                 tokens.insert(tokens.begin()+pos,repeated.begin(),repeated.end());
             }
-            if(path.size()>1 && peek()=="=" && constructing()) {
+            // The plain assignment below cannot check what is on the way.
+            bool check=path.size()>1 && constructing();
+            if(types.count(name)) {
+                Type type=types.at(name);
+                for(auto& key:path) {
+                    check=check || isMaybe(type);
+                    type=certain(type);
+                    fieldOffset(type,key);
+                }
+            }
+            if(check && peek()=="=") {
                 assignThroughIndex(start,pos);
                 if(!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
                 return;
             }
             expect("=");
             if (declare) {
-                if (!blocks.empty()) throw runtime_error("יש להכריז על משתנים מחוץ לבלוק");
-                if ((classes.count(name) && !shapes.count(name)) || interfaces.count(name) || slots.count(name) || imported.count(name)) throw runtime_error("משתנה כבר קיים");
+                checkNew(name);
                 Type type=expr();
-                if(explicitType) {
-                    if(!fits(type,declaredType))
-                        throw runtime_error("אין להשים "+type+" במקום "+declaredType);
-                    convert(type,declaredType);
-                    type=declaredType;
+                if(!wanted.empty()) {
+                    if(!known(wanted)) throw runtime_error("סוג לא מוכר "+innermost(wanted));
+                    if(!accept(type,wanted)) throw runtime_error("אין להשים "+type+" במקום "+wanted);
+                    type=wanted;
                 }
-                types[name]=type;
+                if(type==nothing) throw runtime_error(untyped);
+                declareVariable(name,type);
                 if(constant) fixed.insert(name);
-                int offset=8*(slots.size()+1);
-                slots[name]=offset;
-                target.store(offset,{},false);
             } else {
                 if(path.empty() && (fixed.count(name) || (!slots.count(name) && constants.count(name))))
                     throw runtime_error("אין לשנות קבוע: "+name);
@@ -2018,8 +2331,7 @@ struct Compiler {
                 Type actual=expr();
                 vector<int> fields;
                 for(auto& key:path) fields.push_back(fieldOffset(type,key));
-                if(!fits(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
-                convert(actual,type);
+                if(!accept(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
                 // The path is walked only now, since the value may have replaced
                 // objects along it.
                 target.store(offset,fields,managed(type));
@@ -2029,19 +2341,47 @@ struct Compiler {
         if (!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
     }
     bool optimize=false;
-    void compile(istream& src) {
-        // First collect signatures and split bodies from the main program.
-        using Row=pair<int,vector<string>>;
-        map<string,vector<Row>> bodies;
-        vector<Row> rows;
+    // The program and the files that it imports. Lines are numbered through all of
+    // them, so that a number is enough to find the file. The program comes first.
+    struct Source { filesystem::path path; int start; bool braces=false; };
+    vector<Source> sources;
+    size_t sourceOf(int number) {
+        size_t i=sources.size()-1;
+        while(i && sources[i].start>=number) --i;
+        return i;
+    }
+    string place() {
+        if(sources.empty()) return "";
+        size_t i=sourceOf(line);
+        return (i?"בקובץ "+sources[i].path.u8string()+" ":"")+"בשורה "+to_string(line-sources[i].start);
+    }
+    using Row=pair<int,vector<string>>;
+    static bool importsFile(const vector<string>& row) {
+        return row.size()>1 && row[0]=="אייתי" && row[1][0]=='"';
+    }
+    // Read a file into rows, after the rows of the files that it imports. Each file
+    // is read once, even if several others import it.
+    void read(const filesystem::path& path,vector<Row>& rows) {
+        for(auto& source:sources) {
+            error_code ignored;
+            if(source.path==path || filesystem::equivalent(source.path,path,ignored)) return;
+        }
+        ifstream src(path);
+        if(!src || filesystem::is_directory(path)) throw runtime_error("אין לפתוח את "+path.u8string());
+        size_t source=sources.size();
+        int start=lines;
+        sources.push_back({path,start});
+        vector<Row> own;
         bool braces=false;
         string s;
-        int nesting=0; string owner;
-        string contract; // the one being read
+        words=false;
+        line=start;
         while (getline(src,s)) {
             ++line;
-            if (line==1 && s.compare(0,3,"\xef\xbb\xbf")==0) s.erase(0,3);
-            if (line==1 && (s=="לשנא דארמית" || s=="לשנא דארמית\r")) {
+            lines=line;
+            bool first=line==start+1;
+            if (first && s.compare(0,3,"\xef\xbb\xbf")==0) s.erase(0,3);
+            if (first && (s=="לשנא דארמית" || s=="לשנא דארמית\r")) {
                 words=true;
                 continue;
             }
@@ -2050,23 +2390,54 @@ struct Compiler {
             // Split at brace tokens only. Strings and comments stay intact.
             vector<string> part;
             auto flush=[&](){
-                if(!part.empty()) rows.push_back({line,part});
+                if(!part.empty()) own.push_back({line,part});
                 part.clear();
             };
             for(auto& token:tokens) {
                 if(token=="{" || token=="}") {
                     braces=true;
                     flush();
-                    rows.push_back({line,{token}});
+                    own.push_back({line,{token}});
                 } else part.push_back(token);
             }
             flush();
         }
-        bool top=true; // only imports so far
+        sources[source].braces=braces;
+        for(auto& row:own) if(importsFile(row.second)) {
+            line=row.first;
+            read((path.parent_path()/filesystem::u8path(row.second[1].substr(1))).lexically_normal(),rows);
+        }
+        rows.insert(rows.end(),own.begin(),own.end());
+    }
+    int lines=0; // in all files so far
+    void compile(const filesystem::path& path) {
+        // First collect signatures and split bodies from the main program.
+        map<string,vector<Row>> bodies;
+        vector<Row> rows;
+        read(path,rows);
+        int nesting=0; string owner;
+        string contract; // the one being read
+        bool braces=false;
+        auto checkClosed=[&] {
+            if (!owner.empty() || !contract.empty() || !current.empty() || nesting) throw runtime_error(braces?"חסר }":"חסר הדרן");
+        };
+        bool top=true; // only imports so far in this file
+        size_t source=string::npos;
         for(size_t k=0;k<rows.size();++k) {
+            if(sourceOf(rows[k].first)!=source) {
+                checkClosed();
+                source=sourceOf(rows[k].first);
+                braces=sources[source].braces;
+                top=true;
+            }
             line=rows[k].first;
             tokens=rows[k].second;
             pos=0;
+            if(importsFile(tokens)) {
+                if(tokens.size()>2) throw runtime_error("מילה מיותרת "+tokens[2]);
+                if(!top) throw runtime_error("אייתי צריך להיות בראש הקובץ");
+                continue;
+            }
             // אייתי is not reserved: only an import has a name directly after it.
             if(tokens[0]=="אייתי" && (tokens.size()==1 || (tokens[1]!="=" && tokens[1]!="." && tokens[1]!="[" && tokens[1]!="("))) {
                 next();
@@ -2074,8 +2445,10 @@ struct Compiler {
                 if(!importable(name)) throw runtime_error("אין מה לייבא בשם "+name);
                 if(!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
                 if(!top) throw runtime_error("אייתי צריך להיות בראש הקובץ");
-                imported.insert(name);
-                if(name==window) importShapes();
+                // A file imported earlier may have used the name.
+                if(classes.count(name) || interfaces.count(name) || functions.count(name)) throw runtime_error("שם כפול");
+                bool again=!imported.insert(name).second;
+                if(name==window && !again) importShapes();
                 continue;
             }
             top=false;
@@ -2150,11 +2523,8 @@ struct Compiler {
                 expect("(");
                 if(!take(")")) {
                     do {
-                        // Fields refer only to earlier classes, so objects never form cycles.
                         bool privateField=take("צניעא");
                         Type type=typeName();
-                        if(element(type)==owner || !known(type))
-                            throw runtime_error("סוג שדה חייב להיות מוגדר קודם: "+type);
                         string key=identifier();
                         for(auto& f:fields) if(f.name==key) throw runtime_error("שדה כפול");
                         if(fields.size()>=30) throw runtime_error("יותר מדי שדות");
@@ -2220,9 +2590,10 @@ struct Compiler {
                 else throw runtime_error("הדרן לא תקין");
             }
             if(current.empty() && !nesting && startsConstant()) recordConstant();
+            else if(current.empty() && source) throw runtime_error("בקובץ מיובא מותרות רק הכרזות של מהלך, מינא, תנאי וקבוע");
             bodies[current].push_back({line,tokens});
         }
-        if (!owner.empty() || !contract.empty() || !current.empty() || nesting) throw runtime_error(braces?"חסר }":"חסר הדרן");
+        checkClosed();
         // Signatures may name classes declared later, so check them here.
         for(auto& item:functions) {
             line=item.second.line;
@@ -2237,6 +2608,7 @@ struct Compiler {
         auto emit=[&](string name, Function f) {
             current=name;
             slots.clear(); types.clear(); fixed.clear(); returned=false;
+            variables=f.args.size();
             target.code.str("");
             for (size_t i=0;i<f.args.size();++i) {
                 slots[f.args[i].name]=8*(i+1);
@@ -2253,7 +2625,7 @@ struct Compiler {
                 throw runtime_error("לא כל המסלולים מחזירים "+f.returns);
             }
             cleanup();
-            output<<target.function(f.label,slots.size());
+            output<<target.function(f.label,variables);
         };
         emit("",{target.symbol("main"),{},integer,0});
         for (auto& item:functions) if(!item.second.abstract) emit(item.first,item.second);
@@ -2301,16 +2673,26 @@ int main(int argc,char** argv) {
                "[--platform native|windows] > file.s\n";
         return 1;
     }
-    ifstream src(argv[1]);
-    if (!src) { cerr<<"Cannot open "<<argv[1]<<"\n"; return 1; }
+    // Arguments in argv have lost what the Windows code page cannot express.
+    filesystem::path file;
+#ifdef _WIN32
+    int count;
+    if(wchar_t** wide=CommandLineToArgvW(GetCommandLineW(),&count)) {
+        file=wide[1];
+        LocalFree(wide);
+    }
+#else
+    file=argv[1];
+#endif
+    if (!ifstream(file)) { cerr<<"Cannot open "<<file.u8string()<<"\n"; return 1; }
     X86 x86; WindowsX86 windows; Arm64 arm64;
     Target* target=&x86;
     if (platform=="windows") target=&windows;
     else if (arch=="arm64") target=&arm64;
     Compiler compiler(*target); compiler.optimize=optimize;
-    try { compiler.compile(src); }
+    try { compiler.compile(file); }
     catch (const exception& e) {
-        cerr<<"קשיא בשורה "<<compiler.line<<" — "<<e.what()<<"\n";
+        cerr<<"קשיא "<<compiler.place()<<" — "<<e.what()<<"\n";
         return 1;
     }
 }

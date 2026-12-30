@@ -76,6 +76,24 @@
     ],
     "description": "Declare a while loop"
   },
+  "Count": {
+    "prefix": "for",
+    "body": [
+      "כל ${1:נ} מן ${2:0} עד ${3:10} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a loop that counts"
+  },
+  "For each": {
+    "prefix": "foreach",
+    "body": [
+      "כל ${1:איבר} בגו ${2:סדרא} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a loop over an array or text"
+  },
   "Print": {
     "prefix": "print",
     "body": [

@@ -178,7 +178,11 @@ function compilerError(result) {
 }
 
 function parseDiagnostic(document, stderr) {
-  const match = stderr.match(/קשיא בשורה (\d+) — ([^\r\n]+)/);
+  // An error in an imported file is shown on the first line of this one.
+  const imported = stderr.match(/קשיא (בקובץ .+ בשורה \d+ — [^\r\n]+)/);
+  const match = imported
+    ? [null, "1", imported[1]]
+    : stderr.match(/קשיא בשורה (\d+) — ([^\r\n]+)/);
   if (!match) {
     return null;
   }

@@ -30,6 +30,9 @@
 /words
 examples/*
 !examples/*.sugya
+!examples/library/
+examples/library/*
+!examples/library/*.sugya
 
 # VS Code extension dependencies
 vscode-sugya/node_modules/

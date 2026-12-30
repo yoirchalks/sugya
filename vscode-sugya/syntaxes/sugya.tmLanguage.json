@@ -131,7 +131,7 @@
       "patterns": [
         {
           "name": "keyword.control.sugya",
-          "match": "(?<![\\p{L}\\p{N}_])(אי|ואי|לאו|כל|כמה|ד|ש|פוק|זיל|הדר|הדרן)(?![\\p{L}\\p{N}_])"
+          "match": "(?<![\\p{L}\\p{N}_])(אי|ואי|לאו|כל|כמה|ד|ש|מן|עד|בגו|פוק|זיל|הדר|הדרן)(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "keyword.declaration.sugya",
@@ -139,7 +139,7 @@
         },
         {
           "name": "support.function.builtin.sugya",
-          "match": "(?<![\\p{L}\\p{N}_])(תא|שמע|בעי|כוותא|אירועים|חושבנא)(?![\\p{L}\\p{N}_])"
+          "match": "(?<![\\p{L}\\p{N}_])(תא|שמע|בעי|כוותא|אירועים|חושבנא|עלמא|כתבא)(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "variable.language.this.sugya",
@@ -159,7 +159,7 @@
       "patterns": [
         {
           "name": "storage.type.sugya",
-          "match": "(?<![\\p{L}\\p{N}_])(מילתא|מנינא|סדרא)(?![\\p{L}\\p{N}_])"
+          "match": "(?<![\\p{L}\\p{N}_])(מילתא|מנינא|סדרא|מילון|דילמא)(?![\\p{L}\\p{N}_])"
         }
       ]
     },
@@ -168,6 +168,10 @@
         {
           "name": "constant.language.boolean.sugya",
           "match": "(?<![\\p{L}\\p{N}_])(אין|לאו)(?![\\p{L}\\p{N}_])"
+        },
+        {
+          "name": "constant.language.null.sugya",
+          "match": "(?<![\\p{L}\\p{N}_])ליכא(?![\\p{L}\\p{N}_])"
         },
         {
           "name": "constant.language.number-word.sugya",

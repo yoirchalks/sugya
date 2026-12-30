@@ -8,14 +8,28 @@ if /I "%~1"=="asm" set "mode=asm"
 if /I "%~1"=="build" set "mode=build"
 if not defined mode goto usage
 if "%~2"=="" goto usage
-set "optimize="
-if /I "%~3"=="-O" set "optimize=-O"
-if not "%~3"=="" if not defined optimize goto usage
-if not "%~4"=="" goto usage
-
 set "source=%~f2"
 set "target=%~dpn2.exe"
-if /I not "%~x2"==".sugya" goto not_sugya
+set "extension=%~x2"
+set "optimize="
+set "arguments="
+shift
+shift
+:options
+if "%~1"=="" goto options_done
+if "%~1"=="--" if "%mode%"=="run" goto program_arguments
+if /I not "%~1"=="-O" goto usage
+set "optimize=-O"
+shift
+goto options
+rem What follows -- is passed to the program, with its quotes.
+:program_arguments
+shift
+if [%1]==[] goto options_done
+set arguments=%arguments% %1
+goto program_arguments
+:options_done
+if /I not "%extension%"==".sugya" goto not_sugya
 if not exist "%source%" goto no_source
 if "%mode%"=="build" if exist "%target%" goto exists
 
@@ -34,10 +48,7 @@ rem The tools print file names even on success, so show their output only on fai
 cl /nologo /std:c++17 /utf-8 /O2 /EHsc /Fo"%work%\sugyac.obj" /Fe"%work%\sugyac.exe" "%home%sugya.cpp" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
 
-rem A fixed name keeps paths outside the ANSI code page away from the compiler.
-copy /Y "%source%" "%work%\source.sugya" >nul
-if errorlevel 1 goto finish
-"%work%\sugyac.exe" "%work%\source.sugya" %optimize% --platform windows --arch x86_64 >"%work%\out.asm"
+"%work%\sugyac.exe" "%source%" %optimize% --platform windows --arch x86_64 >"%work%\out.asm"
 if errorlevel 1 goto finish
 if "%mode%"=="asm" goto show
 
@@ -59,7 +70,7 @@ cl /nologo /Fe"%work%\program.exe" "%work%\program.obj" "%work%\runtime.obj" %wi
 if errorlevel 1 goto tool_failed
 if "%mode%"=="build" goto install
 
-"%work%\program.exe"
+"%work%\program.exe" %arguments%
 set "status=%ERRORLEVEL%"
 goto finish
 
@@ -100,5 +111,5 @@ echo Run this command from an x64 Native Tools Command Prompt for Visual Studio.
 exit /b 1
 
 :usage
-echo Usage: sugya.cmd build^|run^|asm file.sugya [-O] 1>&2
+echo Usage: sugya.cmd build^|run^|asm file.sugya [-O] [-- arguments] 1>&2
 exit /b 1

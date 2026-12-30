@@ -12,6 +12,9 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
+#include <io.h>
+#pragma comment(lib,"shell32")
 static UINT previous_page;
 static void restore_console(void) {
     fflush(stdout);
@@ -26,6 +29,12 @@ static void utf8_console(void) {
 }
 #else
 static void utf8_console(void) {}
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #endif
 
 void sugya_div_error(void) {
@@ -44,84 +53,155 @@ static int parse_number(const char *s,long long *n) {
     return !*end;
 }
 
-long long sugya_read(void) {
-    char buf[256];
-    long long n;
-    fflush(stdout);
-    if (fgets(buf,sizeof buf,stdin) && (strchr(buf,'\n') || feof(stdin)) && parse_number(buf,&n))
-        return n;
-    utf8_console();
-    fputs("קשיא: נדרש מספר שלם\n",stderr);
-    exit(1);
-}
 
 #include <stdint.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#define BLOCK_SIZE malloc_size
+#elif defined(_WIN32)
+#include <malloc.h>
+#define BLOCK_SIZE _msize
+#else
+#include <malloc.h>
+#define BLOCK_SIZE malloc_usable_size
+#endif
+// Do not look for circles before this many bytes are held.
+#define LEAST_LIMIT ((size_t)1<<20)
 // Strings, objects and arrays start with a reference count and a field mask.
 // fields[1] keeps the layout portable to MSVC's C compiler.
 typedef struct { size_t refs,mask; intptr_t fields[1]; } Value;
 enum { VALUE_HEADER=offsetof(Value,fields) };
-static Value *alloc_value(size_t bytes,size_t mask) {
-    if(bytes>SIZE_MAX-VALUE_HEADER) abort();
-    Value *v=calloc(1,VALUE_HEADER+bytes);
-    if(!v) abort();
-    v->refs=1; v->mask=mask;
-    if(getenv("SUGYA_TRACE")) fprintf(stderr,"new %p refs=1\n",(void*)v);
-    return v;
-}
 // An array is an object of three fields: length, capacity and a separate buffer,
 // so that it can grow while references to it stay valid. These mask bits are
 // beyond the 30 fields of a class, and beyond its number, which the compiler puts
 // in the upper half of the mask to select methods.
 #define FIELDS (((size_t)1<<30)-1)
+// An object that may lead back to itself, so that counting alone may not free it.
+// The compiler decides this for each class.
+#define CYCLIC ((size_t)1<<30)
+// Used only inside collect().
+#define SUSPECT ((size_t)1<<31)
 #define ARRAY ((size_t)1<<(sizeof(size_t)*8-1))
 #define COUNTED_ITEMS (ARRAY>>1)
-static void free_items(Value *v);
-static void fail(const char *message);
-Value *sugya_copy(const char *s);
-Value *sugya_object(size_t count,size_t mask){return alloc_value(count*8,mask);}
-// Only an object field that בנה has not set yet is null.
-Value *sugya_retain(Value *v) {
-    if(!v) fail("שדה ללא ערך");
-    if(v->refs==SIZE_MAX) abort();
-    ++v->refs;
-    if(getenv("SUGYA_TRACE")) fprintf(stderr,"retain %p refs=%zu\n",(void*)v,v->refs);
-    return v;
-}
-void sugya_release(Value *v) {
-    if(!v) return;
-    --v->refs;
-    if(getenv("SUGYA_TRACE")) fprintf(stderr,"release %p refs=%zu\n",(void*)v,v->refs);
-    if(v->refs) return;
-    if(v->mask&ARRAY) { free_items(v); free(v); return; }
-    for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
-        if(bits&1) sugya_release((Value*)v->fields[i]);
-    free(v);
-}
 static void fail(const char *message) {
     utf8_console();
     fprintf(stderr,"קשיא: %s\n",message);
     exit(1);
 }
-// Check a new object after בנה, so that no other code meets a null field.
-Value *sugya_ready(Value *v) {
-    for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
+// For window.c.
+void sugya_fail(const char *message){fail(message);}
+static void trace(const char *event,Value *v) {
+    static int on=-1;
+    if(on<0) on=getenv("SUGYA_TRACE")!=NULL;
+    if(on) fprintf(stderr,"%s %p refs=%zu\n",event,(void*)v,v->refs);
+}
+
+// The size of all values and array buffers, which tells when to collect.
+static size_t held;
+static size_t size_of(void *block){return block?BLOCK_SIZE(block):0;}
+static void *zeroed(size_t count,size_t bytes) {
+    void *block=calloc(count,bytes);
+    if(!block) fail("אין די זיכרון");
+    held+=size_of(block);
+    return block;
+}
+static void discard(void *block) {
+    held-=size_of(block);
+    free(block);
+}
+// Each cyclic object has these in front of it, which join them all in a ring.
+typedef struct Links { struct Links *previous,*next; } Links;
+static Links ring={&ring,&ring};
+static Links *links(Value *v){return (Links*)v-1;}
+static Value *alloc_value(size_t bytes,size_t mask) {
+    size_t front=mask&CYCLIC?sizeof(Links):0;
+    if(bytes>SIZE_MAX-VALUE_HEADER-front) fail("אין די זיכרון");
+    Value *v=(Value*)((char*)zeroed(1,front+VALUE_HEADER+bytes)+front);
+    v->refs=1; v->mask=mask;
+    if(front) {
+        Links *l=links(v);
+        l->previous=ring.previous;
+        l->next=&ring;
+        l->previous->next=ring.previous=l;
+    }
+    trace("new",v);
+    return v;
+}
+static intptr_t *items(Value *v){return (intptr_t*)v->fields[2];}
+// Give back the memory of a value, but not the references that it holds.
+static void free_value(Value *v) {
+    if(v->mask&ARRAY) discard(items(v));
+    if(v->mask&CYCLIC) {
+        Links *l=links(v);
+        l->previous->next=l->next;
+        l->next->previous=l->previous;
+        discard(l);
+    } else discard(v);
+}
+// Visit each reference that a value holds. It may be null.
+static void each(Value *v,void (*visit)(Value*)) {
+    if(v->mask&ARRAY) {
+        if(v->mask&COUNTED_ITEMS)
+            for(intptr_t i=0;i<v->fields[0];++i) visit((Value*)items(v)[i]);
+    } else for(size_t bits=v->mask&FIELDS,i=0;bits;bits>>=1,++i)
+        if(bits&1) visit((Value*)v->fields[i]);
+}
+// Only an object field that בנה has not set yet is null, unless it is a דילמא.
+Value *sugya_retain(Value *v) {
+    if(!v) fail("שדה ללא ערך");
+    if(v->refs==SIZE_MAX) abort();
+    ++v->refs;
+    trace("retain",v);
+    return v;
+}
+Value *sugya_retain_maybe(Value *v){return v?sugya_retain(v):v;}
+// Values without references that still hold some. They wait in a list, linked by
+// their count, since a long chain of objects would be too deep for recursion.
+static Value *dead;
+static void drop(Value *v) {
+    if(!v) return;
+    --v->refs;
+    trace("release",v);
+    if(v->refs) return;
+    v->refs=(size_t)dead;
+    dead=v;
+}
+void sugya_release(Value *v) {
+    drop(v);
+    while(dead) {
+        v=dead;
+        dead=(Value*)v->refs;
+        each(v,drop);
+        free_value(v);
+    }
+}
+// Check a new object after בנה, so that no other code meets a null field. The bits
+// of required are the fields that must hold an object.
+Value *sugya_ready(Value *v,long long required) {
+    for(size_t bits=(size_t)required,i=0;bits;bits>>=1,++i)
         if((bits&1) && !v->fields[i]) fail("בנה לא נתן ערך לכל השדות");
     return v;
 }
-// For window.c.
-void sugya_fail(const char *message){fail(message);}
-static intptr_t *items(Value *v){return (intptr_t*)v->fields[2];}
-static void free_items(Value *v) {
-    if(v->mask&COUNTED_ITEMS)
-        for(intptr_t i=0;i<v->fields[0];++i) sugya_release((Value*)items(v)[i]);
-    free(items(v));
+// Check a דילמא before it is used as an object.
+Value *sugya_present(Value *v) {
+    if(!v) fail("אין כאן עצם, אלא ליכא");
+    return v;
+}
+// Whether two references are to one object, or both to none.
+long long sugya_same(Value *a,Value *b) {
+    long long same=a==b;
+    sugya_release(a);
+    sugya_release(b);
+    return same;
 }
 static void append(Value *a,intptr_t item) {
     if(a->fields[0]==a->fields[1]) {
         size_t capacity=a->fields[1]?(size_t)a->fields[1]*2:4;
         if(capacity>SIZE_MAX/2/sizeof(intptr_t)) fail("אין די זיכרון");
+        held-=size_of(items(a));
         intptr_t *grown=realloc(items(a),capacity*sizeof *grown);
         if(!grown) fail("אין די זיכרון");
+        held+=size_of(grown);
         a->fields[1]=(intptr_t)capacity;
         a->fields[2]=(intptr_t)grown;
     }
@@ -135,13 +215,13 @@ static intptr_t *item_at(Value *a,long long i) {
     }
     return items(a)+i;
 }
+Value *sugya_copy(const char *s);
 Value *sugya_array(long long count,long long counted) {
     if(count<0) fail("אורך סדרא שלילי");
     if((unsigned long long)count>SIZE_MAX/2/sizeof(intptr_t)) fail("אין די זיכרון");
     Value *a=alloc_value(3*sizeof(intptr_t),ARRAY|(counted?COUNTED_ITEMS:0));
     if(!count) return a;
-    intptr_t *buffer=calloc((size_t)count,sizeof *buffer);
-    if(!buffer) fail("אין די זיכרון");
+    intptr_t *buffer=zeroed((size_t)count,sizeof *buffer);
     a->fields[0]=a->fields[1]=(intptr_t)count;
     a->fields[2]=(intptr_t)buffer;
     if(counted) {
@@ -155,6 +235,86 @@ Value *sugya_array(long long count,long long counted) {
 // These two build a literal. Only the element is consumed.
 Value *sugya_extend(Value *a,intptr_t item){append(a,item);return a;}
 Value *sugya_array_of(intptr_t item,long long counted){return sugya_extend(sugya_array(0,counted),item);}
+
+// Reference counting never frees objects that refer to each other in a circle.
+// This finds them by trial deletion, after Lins, and Bacon and Rajan.
+//
+// First every reference from one of these values to another is subtracted. What is
+// left in refs comes from outside: from variables, and from code that is running.
+// A value with such references is in use, and so is everything that it leads to,
+// so these get theirs back. The others are referred to only by each other.
+static Value *found, *used; // plain arrays of values
+// A value that leads nowhere cannot be part of a circle, and is only counted.
+static int leaf(Value *v){return !(v->mask&(v->mask&ARRAY?COUNTED_ITEMS:FIELDS));}
+static void suspect(Value *v) {
+    v->mask|=SUSPECT;
+    append(found,(intptr_t)v);
+}
+static void subtract(Value *v) {
+    if(!v || leaf(v)) return;
+    --v->refs;
+    if(!(v->mask&SUSPECT)) suspect(v);
+}
+static void clear(Value *v) {
+    v->mask&=~SUSPECT;
+    append(used,(intptr_t)v);
+}
+static void restore(Value *v) {
+    if(!v || leaf(v)) return;
+    ++v->refs;
+    if(v->mask&SUSPECT) clear(v);
+}
+static void release_leaf(Value *v){if(v && leaf(v)) sugya_release(v);}
+static size_t limit; // how much may be held before the next collection
+static void collect(void) {
+    static int busy; // memory may run out here, and then exit() comes back
+    if(busy) return;
+    busy=1;
+    found=sugya_array(0,0);
+    used=sugya_array(0,0);
+    for(Links *l=ring.next;l!=&ring;l=l->next) suspect((Value*)(l+1));
+    // This also goes through what is added on the way, such as arrays.
+    for(intptr_t i=0;i<found->fields[0];++i) each((Value*)items(found)[i],subtract);
+    for(intptr_t i=0;i<found->fields[0];++i) {
+        Value *v=(Value*)items(found)[i];
+        if(v->refs && v->mask&SUSPECT) clear(v);
+        while(used->fields[0]) each((Value*)items(used)[--used->fields[0]],restore);
+    }
+    // Their references to each other and to values in use are already subtracted.
+    // Free nothing until all are done, since they are still read here.
+    for(intptr_t i=0;i<found->fields[0];++i) {
+        Value *v=(Value*)items(found)[i];
+        if(v->mask&SUSPECT) each(v,release_leaf);
+        else items(found)[i]=0;
+    }
+    for(intptr_t i=0;i<found->fields[0];++i) {
+        Value *v=(Value*)items(found)[i];
+        if(!v) continue;
+        trace("release",v);
+        free_value(v);
+    }
+    sugya_release(found);
+    sugya_release(used);
+    // Waiting until the size doubles keeps the total time in proportion to the
+    // memory that the program asks for.
+    static int always=-1;
+    if(always<0) always=getenv("SUGYA_COLLECT")!=NULL;
+    limit=always?0:held>LEAST_LIMIT/2?held*2:LEAST_LIMIT;
+    busy=0;
+}
+// The only place that collects. Runtime functions may hold values in a state that
+// collect() could not read, but none of them is running when a program calls this.
+Value *sugya_object(size_t count,size_t mask) {
+    if(mask&CYCLIC) {
+        static int first=1;
+        // Show in a trace what is never freed, and not only what is freed late.
+        if(first && getenv("SUGYA_TRACE")) atexit(collect);
+        first=0;
+        if(held>limit) collect();
+    }
+    return alloc_value(count*8,mask);
+}
+
 // The functions below consume the array or object, and any value given.
 // A returned element is owned by the caller.
 long long sugya_length(Value *a) {
@@ -171,7 +331,7 @@ intptr_t sugya_pop(Value *a) {
 }
 intptr_t sugya_get(Value *a,long long i) {
     intptr_t item=*item_at(a,i);
-    if(a->mask&COUNTED_ITEMS) sugya_retain((Value*)item);
+    if(a->mask&COUNTED_ITEMS) sugya_retain_maybe((Value*)item);
     sugya_release(a);
     return item;
 }
@@ -343,6 +503,133 @@ long long sugya_text_number(Value *v) {
     sugya_release(v);
     return n;
 }
+// A map is an object of three arrays: its keys and values, in the order in which
+// they were added, and a hash table. That table has a power of two places, each
+// holding 0 or one more than a position in the other two.
+enum { MAP_KEYS, MAP_VALUES, MAP_TABLE };
+static Value *part(Value *m,int i){return (Value*)m->fields[i];}
+Value *sugya_map_new(long long text_keys,long long counted) {
+    Value *m=alloc_value(3*sizeof(intptr_t),7);
+    m->fields[MAP_KEYS]=(intptr_t)sugya_array(0,text_keys);
+    m->fields[MAP_VALUES]=(intptr_t)sugya_array(0,counted);
+    m->fields[MAP_TABLE]=(intptr_t)sugya_array(8,0);
+    return m;
+}
+static int text_keys(Value *m){return (part(m,MAP_KEYS)->mask&COUNTED_ITEMS)!=0;}
+// The place of a key in the table, or the free place where it belongs.
+static intptr_t *map_place(Value *m,intptr_t key) {
+    int text=text_keys(m);
+    uint64_t hash=1469598103934665603ULL;
+    if(text) for(const char *s=data((Value*)key);*s;++s) hash=(hash^(unsigned char)*s)*1099511628211ULL;
+    else hash=(uint64_t)key*0x9E3779B97F4A7C15ULL;
+    hash^=hash>>32;
+    size_t mask=(size_t)part(m,MAP_TABLE)->fields[0]-1,i=(size_t)hash&mask;
+    intptr_t *table=items(part(m,MAP_TABLE)),*keys=items(part(m,MAP_KEYS));
+    for(;table[i];i=(i+1)&mask) {
+        intptr_t other=keys[table[i]-1];
+        if(text?!strcmp(data((Value*)other),data((Value*)key)):other==key) break;
+    }
+    return table+i;
+}
+static void rebuild_table(Value *m,long long size) {
+    sugya_release(part(m,MAP_TABLE));
+    m->fields[MAP_TABLE]=(intptr_t)sugya_array(size,0);
+    Value *keys=part(m,MAP_KEYS);
+    for(intptr_t i=0;i<keys->fields[0];++i) *map_place(m,items(keys)[i])=i+1;
+}
+static void release_key(Value *m,intptr_t key){if(text_keys(m)) sugya_release((Value*)key);}
+long long sugya_map_length(Value *m) {
+    long long n=part(m,MAP_KEYS)->fields[0];
+    sugya_release(m);
+    return n;
+}
+long long sugya_map_contains(Value *m,intptr_t key) {
+    long long found=*map_place(m,key)!=0;
+    release_key(m,key);
+    sugya_release(m);
+    return found;
+}
+// Consumes the map and the key, but not the value at place.
+static intptr_t take_value(Value *m,intptr_t key,intptr_t place) {
+    Value *values=part(m,MAP_VALUES);
+    intptr_t value=items(values)[place-1];
+    if(values->mask&COUNTED_ITEMS) sugya_retain_maybe((Value*)value);
+    release_key(m,key);
+    sugya_release(m);
+    return value;
+}
+intptr_t sugya_map_get(Value *m,intptr_t key) {
+    intptr_t place=*map_place(m,key);
+    if(!place) {
+        utf8_console();
+        fflush(stdout);
+        if(text_keys(m)) fprintf(stderr,"קשיא: אין במילון מפתח %s\n",data((Value*)key));
+        else fprintf(stderr,"קשיא: אין במילון מפתח %lld\n",(long long)key);
+        exit(1);
+    }
+    return take_value(m,key,place);
+}
+// The value of a key, or the other value if there is none.
+intptr_t sugya_map_find(Value *m,intptr_t key,intptr_t other) {
+    intptr_t place=*map_place(m,key);
+    if(place) {
+        if(part(m,MAP_VALUES)->mask&COUNTED_ITEMS) sugya_release((Value*)other);
+        return take_value(m,key,place);
+    }
+    release_key(m,key);
+    sugya_release(m);
+    return other;
+}
+void sugya_map_set(Value *m,intptr_t key,intptr_t value) {
+    Value *keys=part(m,MAP_KEYS),*values=part(m,MAP_VALUES);
+    intptr_t *place=map_place(m,key);
+    if(*place) {
+        intptr_t *item=items(values)+*place-1,old=*item;
+        *item=value;
+        release_key(m,key);
+        if(values->mask&COUNTED_ITEMS) sugya_release((Value*)old);
+    } else {
+        append(keys,key);
+        append(values,value);
+        *place=keys->fields[0];
+        long long size=part(m,MAP_TABLE)->fields[0];
+        if(keys->fields[0]>size/2) rebuild_table(m,size*2);
+    }
+    sugya_release(m);
+}
+// Remove an element and close the gap, returning what it held.
+static intptr_t cut(Value *a,intptr_t i) {
+    intptr_t *item=items(a)+i,old=*item;
+    memmove(item,item+1,(size_t)(--a->fields[0]-i)*sizeof *item);
+    return old;
+}
+// Whether the key was there. The order of the others remains, so this takes time
+// in proportion to the size of the map.
+long long sugya_map_remove(Value *m,intptr_t key) {
+    intptr_t place=*map_place(m,key);
+    release_key(m,key);
+    if(place) {
+        Value *values=part(m,MAP_VALUES);
+        intptr_t old_key=cut(part(m,MAP_KEYS),place-1),old=cut(values,place-1);
+        rebuild_table(m,part(m,MAP_TABLE)->fields[0]);
+        release_key(m,old_key);
+        if(values->mask&COUNTED_ITEMS) sugya_release((Value*)old);
+    }
+    sugya_release(m);
+    return place!=0;
+}
+// A new array, so changing the map later does not change it.
+Value *sugya_map_keys(Value *m) {
+    Value *keys=part(m,MAP_KEYS),*result=sugya_array(0,text_keys(m));
+    for(intptr_t i=0;i<keys->fields[0];++i) {
+        intptr_t key=items(keys)[i];
+        if(text_keys(m)) sugya_retain((Value*)key);
+        append(result,key);
+    }
+    sugya_release(m);
+    return result;
+}
+
 // An empty separator splits into characters.
 Value *sugya_text_split(Value *v,Value *separator) {
     Value *result=sugya_array(0,1);
@@ -739,6 +1026,236 @@ Value *sugya_math_complex_text(Value *value) {
     write_number(second,sizeof second,double_bits(imaginary),NUM_DOUBLE);
     snprintf(text,sizeof text,"%s%s%si",first,second[0]=='-'?"":"+",second);
     return sugya_copy(text);
+}
+
+// Input, one byte at a time. A Windows console gives Hebrew only as UTF-16, so a
+// line typed there is read as such and converted.
+static int peeked=-2; // -2 if no byte is waiting
+static int read_byte(void) {
+#ifdef _WIN32
+    static char typed[4*1024];
+    static int length,position;
+    HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode,count;
+    if(GetConsoleMode(input,&mode)) {
+        if(position==length) {
+            static WCHAR wide[1024];
+            static int kept; // half of a character that did not fit
+            if(!ReadConsoleW(input,wide+kept,1024-kept,&count,NULL) || !count) return EOF;
+            int units=kept+(int)count;
+            if(wide[0]==26) return EOF; // Control-Z
+            kept=units>1 && IS_HIGH_SURROGATE(wide[units-1]);
+            length=WideCharToMultiByte(CP_UTF8,0,wide,units-kept,typed,sizeof typed,NULL,NULL);
+            if(kept) wide[0]=wide[units-1];
+            position=0;
+            if(!length) return EOF;
+        }
+        return (unsigned char)typed[position++];
+    }
+#endif
+    return getchar();
+}
+static int peek_byte(void) {
+    if(peeked==-2) peeked=read_byte();
+    return peeked;
+}
+static int next_byte(void) {
+    int c=peek_byte();
+    if(c!=EOF) peeked=-2;
+    return c;
+}
+// Bytes that will become a text.
+typedef struct { char *bytes; size_t length,capacity; } Buffer;
+static void add_byte(Buffer *b,int c) {
+    if(!c) fail("תו אפס אינו יכול להיות במילתא");
+    if(b->length==b->capacity) {
+        if(b->capacity>SIZE_MAX/4) fail("אין די זיכרון");
+        b->capacity=b->capacity?b->capacity*2:128;
+        b->bytes=realloc(b->bytes,b->capacity);
+        if(!b->bytes) fail("אין די זיכרון");
+    }
+    b->bytes[b->length++]=(char)c;
+}
+static Value *buffer_text(Buffer *b) {
+    Value *v=new_text(b->length?b->bytes:"",b->length);
+    free(b->bytes);
+    return v;
+}
+long long sugya_world_more(void){fflush(stdout);return peek_byte()!=EOF;}
+// One line without its end.
+Value *sugya_world_line(void) {
+    Buffer b={0};
+    int c;
+    if(!sugya_world_more()) fail("אין עוד קלט");
+    while((c=next_byte())!=EOF && c!='\n') add_byte(&b,c);
+    if(b.length && b.bytes[b.length-1]=='\r') --b.length;
+    return buffer_text(&b);
+}
+long long sugya_read(void) {
+    long long n=0;
+    int valid=0;
+    if(sugya_world_more()) {
+        Value *line=sugya_world_line();
+        valid=parse_number(data(line),&n);
+        sugya_release(line);
+    }
+    if(!valid) fail("נדרש מספר שלם");
+    return n;
+}
+
+#ifdef _WIN32
+// Windows takes and gives names as UTF-16.
+static WCHAR *wide_text(const char *s) {
+    int n=MultiByteToWideChar(CP_UTF8,0,s,-1,NULL,0);
+    WCHAR *w=n?malloc((size_t)n*sizeof *w):NULL;
+    if(!w) fail("אין די זיכרון");
+    MultiByteToWideChar(CP_UTF8,0,s,-1,w,n);
+    return w;
+}
+static Value *from_wide(const WCHAR *w) {
+    int n=WideCharToMultiByte(CP_UTF8,0,w,-1,NULL,0,NULL,NULL);
+    if(!n) fail("אין די זיכרון");
+    Value *v=alloc_value((size_t)n,0);
+    WideCharToMultiByte(CP_UTF8,0,w,-1,data(v),n,NULL,NULL);
+    return v;
+}
+#endif
+// The arguments of the program, without its own name.
+Value *sugya_world_arguments(void) {
+    Value *result=sugya_array(0,1);
+#ifdef _WIN32
+    int count;
+    WCHAR **values=CommandLineToArgvW(GetCommandLineW(),&count);
+    if(!values) fail("אין די זיכרון");
+    for(int i=1;i<count;++i) append(result,(intptr_t)from_wide(values[i]));
+    LocalFree(values);
+#elif defined(__APPLE__)
+    char **values=*_NSGetArgv();
+    for(int i=1;i<*_NSGetArgc();++i) append(result,(intptr_t)sugya_copy(values[i]));
+#else
+    // Each argument in this file ends with a zero byte.
+    FILE *f=fopen("/proc/self/cmdline","rb");
+    if(!f) fail("אין גישה לארגומנטים");
+    Buffer b={0};
+    int c,first=1;
+    while((c=getc(f))!=EOF) {
+        if(c) { add_byte(&b,c); continue; }
+        Value *v=buffer_text(&b);
+        b=(Buffer){0};
+        if(first) sugya_release(v); else append(result,(intptr_t)v);
+        first=0;
+    }
+    free(b.bytes);
+    fclose(f);
+#endif
+    return result;
+}
+// Empty if there is no such variable.
+Value *sugya_world_variable(Value *name) {
+#ifdef _WIN32
+    WCHAR *w=wide_text(data(name)),*found=_wgetenv(w);
+    Value *v=found?from_wide(found):sugya_copy("");
+    free(w);
+#else
+    const char *found=getenv(data(name));
+    Value *v=sugya_copy(found?found:"");
+#endif
+    sugya_release(name);
+    return v;
+}
+// Milliseconds since the start of 1970.
+long long sugya_world_time(void) {
+#ifdef _WIN32
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    // Windows counts tenths of a microsecond since 1601.
+    return (long long)((((unsigned long long)t.dwHighDateTime<<32|t.dwLowDateTime)-116444736000000000ULL)/10000);
+#else
+    struct timeval t;
+    gettimeofday(&t,NULL);
+    return (long long)t.tv_sec*1000+t.tv_usec/1000;
+#endif
+}
+long long sugya_world_error(Value *v) {
+    utf8_console();
+    fflush(stdout);
+    fprintf(stderr,"%s\n",data(v));
+    sugya_release(v);
+    return 0;
+}
+long long sugya_world_exit(long long status) {
+    if(status<0 || status>255) fail("קוד הסיום צריך להיות בין 0 ל־255");
+    exit((int)status);
+}
+
+static void file_fail(const char *action,Value *path) {
+    const char *reason=strerror(errno);
+    utf8_console();
+    fflush(stdout);
+    fprintf(stderr,"קשיא: %s %s (%s)\n",action,data(path),reason);
+    exit(1);
+}
+static FILE *open_file(Value *path,const char *mode) {
+#ifdef _WIN32
+    WCHAR *name=wide_text(data(path)),*how=wide_text(mode);
+    FILE *f=_wfopen(name,how);
+    free(name);
+    free(how);
+    return f;
+#else
+    return fopen(data(path),mode);
+#endif
+}
+Value *sugya_file_read(Value *path) {
+    static const char action[]="אין לקרוא את";
+    FILE *f=open_file(path,"rb");
+    if(!f) file_fail(action,path);
+    Buffer b={0};
+    int c;
+    while((c=getc(f))!=EOF) add_byte(&b,c);
+    if(ferror(f)) file_fail(action,path);
+    fclose(f);
+    sugya_release(path);
+    return buffer_text(&b);
+}
+static long long write_file(Value *path,Value *text,const char *mode) {
+    static const char action[]="אין לכתוב את";
+    FILE *f=open_file(path,mode);
+    if(!f) file_fail(action,path);
+    size_t n=strlen(data(text));
+    // A full disk may be reported only when the file is closed.
+    int written=fwrite(data(text),1,n,f)==n;
+    if(fclose(f) || !written) file_fail(action,path);
+    sugya_release(path);
+    sugya_release(text);
+    return 0;
+}
+long long sugya_file_write(Value *path,Value *text){return write_file(path,text,"wb");}
+long long sugya_file_append(Value *path,Value *text){return write_file(path,text,"ab");}
+long long sugya_file_exists(Value *path) {
+#ifdef _WIN32
+    WCHAR *name=wide_text(data(path));
+    int found=GetFileAttributesW(name)!=INVALID_FILE_ATTRIBUTES;
+    free(name);
+#else
+    struct stat status;
+    int found=!stat(data(path),&status);
+#endif
+    sugya_release(path);
+    return found;
+}
+// A file, but not a folder.
+long long sugya_file_remove(Value *path) {
+#ifdef _WIN32
+    WCHAR *name=wide_text(data(path));
+    int failed=_wunlink(name);
+    free(name);
+#else
+    int failed=unlink(data(path));
+#endif
+    if(failed) file_fail("אין למחוק את",path);
+    sugya_release(path);
+    return 0;
 }
 
 void sugya_print(Value *v){utf8_console();puts(data(v));sugya_release(v);}

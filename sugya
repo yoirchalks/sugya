@@ -11,7 +11,7 @@ show_help() {
 $usage
 
 Commands:
-  run file.sugya        Compile and run a program
+  run file.sugya        Compile and run a program. What follows -- is passed to it
   build file.sugya      Create a native executable
   asm file.sugya        Print the generated assembly
   check file.sugya...   Report errors without running anything
@@ -59,7 +59,7 @@ optimize='' output='' force=''
 # Move the file names behind the options: each argument is taken from the front,
 # and file names are put back at the end.
 left=$#
-literal=''
+literal='' files=''
 while [ "$left" -gt 0 ]; do
     arg=$1; shift; left=$((left-1))
     if [ -n "$literal" ]; then set -- "$@" "$arg"; continue; fi
@@ -79,15 +79,23 @@ while [ "$left" -gt 0 ]; do
         -O) optimize=-O;;
         -f|--force) force=1;;
         -h|--help) show_help; exit;;
-        --) literal=1;;
+        --)
+            # After the file of run, the rest belongs to the program.
+            if [ $mode = run ] && [ "$#" -gt "$left" ]; then
+                files=$(($#-left))
+                while [ "$left" -gt 0 ]; do set -- "$@" "$1"; shift; left=$((left-1)); done
+            else literal=1; fi;;
         -*) misuse "Unknown option: $arg";;
         *) set -- "$@" "$arg";;
     esac
 done
 
 [ "$#" -gt 0 ] || misuse "Expected a .sugya file"
-[ $mode = check ] || [ "$#" -eq 1 ] || misuse "Expected one file, but got $#"
+files=${files:-$#}
+[ $mode = check ] || [ "$files" -eq 1 ] || misuse "Expected one file, but got $files"
 for file; do
+    [ "$files" -gt 0 ] || break
+    files=$((files-1))
     case $file in *.sugya) ;; *) fail "Expected .sugya file: $file";; esac
 done
 
@@ -167,7 +175,7 @@ case $mode in
     asm)
         if [ -n "$target" ]; then mv -f "$dir/out.s" "$target"; echo "$target"
         else cat "$dir/out.s"; fi;;
-    run) link "$dir/out.s" "$home/runtime.c" -o "$dir/program"; "$dir/program";;
+    run) link "$dir/out.s" "$home/runtime.c" -o "$dir/program"; shift; "$dir/program" "$@";;
     build)
         link "$dir/out.s" "$home/runtime.c" -o "$dir/program"
         mv -f "$dir/program" "$target"

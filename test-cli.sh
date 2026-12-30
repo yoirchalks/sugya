@@ -39,6 +39,24 @@ rejects 'Unknown command' -- 'a b.sugya'
 same 'שלום עולם' sugya 'a b.sugya' -O
 same 'שלום עולם' sugya run -O -- 'a b.sugya'
 
+
+# What follows -- after the file goes to the program.
+cat > args.sugya <<'END'
+אייתי עלמא
+כל א בגו עלמא.ארגומנטים() {
+    תא שמע("<" צרף א צרף ">")
+}
+END
+same '<-O>
+<א ב>
+<>
+<-->
+<c.sugya>' sugya run args.sugya -O -- -O 'א ב' '' -- c.sugya
+same '<x>' sugya args.sugya -- x
+same '' sugya run args.sugya --
+rejects 'Expected one file' run args.sugya args.sugya -- x
+rejects 'Expected .sugya' check args.sugya -- x
+
 same "$d/a b" sugya build 'a b.sugya'
 same 'שלום עולם' './a b'
 rejects 'already exists' build 'a b.sugya'

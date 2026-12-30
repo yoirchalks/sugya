@@ -351,4 +351,4 @@ For a finished program that uses this lesson, see
 
 ---
 
-Previous: [Complex numbers](23-complex.md) | [All lessons](README.md)
+Previous: [Complex numbers](23-complex.md) | Next: [Doing several things at once](25-async.md) | [All lessons](README.md)

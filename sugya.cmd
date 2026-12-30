@@ -56,17 +56,27 @@ cl /nologo /c /TC /utf-8 /O2 /Fo"%work%\runtime.obj" "%home%runtime.c" >"%log%" 
 if errorlevel 1 goto tool_failed
 ml64 /nologo /c /Fo "%work%\program.obj" "%work%\out.asm" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
+rem Only programs with async functions or promises need async.c.
+set "tasks="
+set "define="
+findstr /C:"sugya_task_" "%work%\out.asm" >nul
+if errorlevel 1 goto check_window
+cl /nologo /c /TC /utf-8 /O2 /Fo"%work%\async.obj" "%home%async.c" >"%log%" 2>&1
+if errorlevel 1 goto tool_failed
+set "tasks="%work%\async.obj""
+set "define=/DSUGYA_ASYNC"
+:check_window
 rem Only programs that open a window need the graphics libraries.
 set "window="
 findstr /C:"sugya_window_" "%work%\out.asm" >nul
 if errorlevel 1 goto link
-cl /nologo /c /TC /utf-8 /O2 /Fo"%work%\window.obj" "%home%window.c" >"%log%" 2>&1
+cl /nologo /c /TC /utf-8 /O2 %define% /Fo"%work%\window.obj" "%home%window.c" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
 cl /nologo /c /std:c++17 /utf-8 /O2 /EHsc /Fo"%work%\window_windows.obj" "%home%window_windows.cpp" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
 set "window="%work%\window.obj" "%work%\window_windows.obj" user32.lib gdi32.lib gdiplus.lib usp10.lib ole32.lib"
 :link
-cl /nologo /Fe"%work%\program.exe" "%work%\program.obj" "%work%\runtime.obj" %window% >"%log%" 2>&1
+cl /nologo /Fe"%work%\program.exe" "%work%\program.obj" "%work%\runtime.obj" %tasks% %window% >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
 if "%mode%"=="build" goto install
 

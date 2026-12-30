@@ -13,16 +13,19 @@ case $(uname -s) in
         d=$(cygpath -m "$d")
         export MSYS2_ARG_CONV_EXCL='*'
         cl -nologo -std:c++17 -utf-8 -EHsc "-Fo$d/sugya.obj" "-Fe$d/sugya.exe" sugya.cpp >&2
-        for f in runtime window; do cl -nologo -c -TC -W3 -utf-8 "-Fo$d/$f.obj" $f.c >&2; done
+        for f in runtime window async; do cl -nologo -c -TC -W3 -utf-8 "-Fo$d/$f.obj" $f.c >&2; done
+        cl -nologo -c -TC -W3 -utf-8 -DSUGYA_ASYNC "-Fo$d/window-async.obj" window.c >&2
         cl -nologo -c -std:c++17 -W3 -utf-8 -EHsc "-Fo$d/backend.obj" window_windows.cpp >&2;;
     Darwin)
         c++ -std=c++17 sugya.cpp -o "$d/sugya"
-        for f in runtime window; do cc -arch "$arch" -Wall -Wextra -Werror -c $f.c -o "$d/$f.o"; done
+        for f in runtime window async; do cc -arch "$arch" -Wall -Wextra -Werror -c $f.c -o "$d/$f.o"; done
+        cc -arch "$arch" -Wall -Wextra -Werror -DSUGYA_ASYNC -c window.c -o "$d/window-async.o"
         cc -arch "$arch" -Wall -fobjc-arc -c window_mac.m -o "$d/backend.o"
         libraries='-framework Cocoa -framework QuartzCore';;
     *)
         c++ -std=c++17 sugya.cpp -o "$d/sugya"
-        for f in runtime window; do cc -O1 -Wall -Wextra -Werror -c $f.c -o "$d/$f.o"; done
+        for f in runtime window async; do cc -O1 -Wall -Wextra -Werror -c $f.c -o "$d/$f.o"; done
+        cc -O1 -Wall -Wextra -Werror -DSUGYA_ASYNC -c window.c -o "$d/window-async.o"
         # shellcheck disable=SC2046
         cc -Wall -Wextra -c window_linux.c $(pkg-config --cflags gtk+-3.0) -o "$d/backend.o"
         libraries="$(pkg-config --libs gtk+-3.0) -lm";;
@@ -30,15 +33,17 @@ esac
 compile() { "$d/sugya" "$1" ${OPT:-} --platform $platform --arch "$arch"; }
 build() {
     compile "$1" > "$d/program.s"
+    window=window async=''
+    ! grep -q sugya_task_ "$d/program.s" || { window=window-async; async=1; }
     if [ $platform = windows ]; then
         ml64 -nologo -c -Fo "$d/program.obj" "$d/program.s" >&2
-        cl -nologo "-Fe$d/program.exe" "$d/program.obj" "$d/runtime.obj" "$d/window.obj" "$d/backend.obj" \
+        cl -nologo "-Fe$d/program.exe" "$d/program.obj" "$d/runtime.obj" "$d/$window.obj" ${async:+"$d/async.obj"} "$d/backend.obj" \
             user32.lib gdi32.lib gdiplus.lib usp10.lib ole32.lib >&2
         return
     fi
     if [ "$(uname -s)" = Darwin ]; then set -- -arch "$arch"; else set --; fi
     # shellcheck disable=SC2086
-    cc "$@" "$d/program.s" "$d/runtime.o" "$d/window.o" "$d/backend.o" $libraries -o "$d/program"
+    cc "$@" "$d/program.s" "$d/runtime.o" "$d/$window.o" ${async:+"$d/async.o"} "$d/backend.o" $libraries -o "$d/program"
 }
 # Run the last program with a script, and expect its output.
 expect() {
@@ -234,6 +239,39 @@ done
 build examples/components.sugya
 SUGYA_WINDOW_SCRIPT='click 200 80;type אב;click 200 126;key מטה;key כניסה;key פקודה+s' SUGYA_TRACE=1 \
     "$d/program" 2>"$d/error" >/dev/null
+test "$(grep -c '^new' "$d/error")" = "$(grep -c 'refs=0' "$d/error")"
+
+# Tasks go on while the window is open, and may draw.
+program <<'END2'
+מינא מצב(מילתא טקסט, מנינא מונה) {
+    אדהכי מהלך טען() {
+        המתן הבטחה.השהה(20)
+        דידי.טקסט ליהוי "נטען"
+        כוותא.צבע(1, 2, 3)
+        כוותא.מלבן(0, 0, 10, 10)
+        כל כמה ד דידי.מונה זוטר 3 {
+            המתן הבטחה.השהה(1)
+            דידי.מונה אוסיף 1
+        }
+    }
+}
+כוותא.התחל("א", 300, 200)
+יהא מ ליהוי מצב("טוען", 0)
+מ.טען()
+יהא קודם ליהוי ""
+כל כמה ד כוותא.פעיל() {
+    אי מ.טקסט שאני קודם {
+        קודם ליהוי מ.טקסט
+        תא שמע(קודם)
+    }
+    כוותא.כתוב(מ.טקסט)
+}
+תא שמע(מ.מונה)
+END2
+expect 'wait 1;wait 40;wait 5;wait 5;wait 5;wait 5' 'טוען
+נטען
+3'
+SUGYA_WINDOW_SCRIPT='wait 40;wait 5' SUGYA_TRACE=1 "$d/program" 2>"$d/error" >/dev/null
 test "$(grep -c '^new' "$d/error")" = "$(grep -c 'refs=0' "$d/error")"
 
 # Errors while running

@@ -1,6 +1,6 @@
 # Learn Sugya
 
-Twenty-three short lessons, from a first program to applications with windows. No
+Twenty-five short lessons, from a first program to applications with windows. No
 programming experience is needed. You should know how to open Terminal and edit a text
 file, and be able to read Hebrew letters.
 
@@ -73,6 +73,14 @@ lessons 18 and 22, and lesson 24 after lessons 10 and 23.
 | [22. Types of numbers](22-number-types.md) | Fractions, exact money, sizes and overflow |
 | [23. Complex numbers](23-complex.md) | Roots of negative numbers, turning a point |
 | [24. Finding the waves in a signal](24-fft.md) | `תדרים` and `דגימות`: the fast Fourier transform |
+
+## Several things at once
+
+You can do this lesson any time after lesson 10.
+
+| Lesson | You learn |
+|---|---|
+| [25. Doing several things at once](25-async.md) | `אדהכי`, `המתן` and `הבטחה` |
 
 ## Finished programs
 

@@ -133,9 +133,11 @@ case $arch in x86_64|arm64) ;; *) fail "Unsupported architecture: $arch";; esac
 # Compile a C file once, and again only when it changes. Sets object to the result.
 object() {
     source=$home/$1; shift
-    object=$home/.sugyac-$(uname -s)-$target_arch-$(basename "$source").o
+    variant=''
+    case " $* " in *' -DSUGYA_ASYNC '*) variant=async-;; esac
+    object=$home/.sugyac-$(uname -s)-$target_arch-$variant$(basename "$source").o
     if [ ! -f "$object" ] || [ "$source" -nt "$object" ] ||
-       [ "$home/window.h" -nt "$object" ] || [ "$home/sugya" -nt "$object" ]; then
+       [ "$home/window.h" -nt "$object" ] || [ "$home/network.h" -nt "$object" ] || [ "$home/sugya" -nt "$object" ]; then
         # Moved into place when complete, since another sugya may be running. Without
         # contraction, floating point gives the same results on every processor.
         cc -O2 -ffp-contract=off "$@" -c "$source" -o "$object.$$"
@@ -147,18 +149,24 @@ link() {
     # Only programs that open a window need the graphics libraries.
     window=''
     ! grep -q sugya_window_ "$dir/out.s" || window=1
+    # Only programs with async functions or promises need these.
+    tasks='' requests=''
+    ! grep -q sugya_task_ "$dir/out.s" || tasks=1
+    ! grep -q sugya_net_start_ "$dir/out.s" || requests=1
     target_arch=$host
     if [ "$(uname -s)" = Darwin ]; then
         target_arch=$arch
         object runtime.c -arch "$arch"; set -- "$@" "$object"
         if [ -n "$window" ]; then
-            object window.c -arch "$arch"; set -- "$@" "$object"
+            object window.c -arch "$arch" ${tasks:+-DSUGYA_ASYNC}; set -- "$@" "$object"
             object window_mac.m -arch "$arch" -fobjc-arc
             set -- "$@" "$object" -framework Cocoa -framework QuartzCore
         fi
         if grep -q sugya_net_ "$dir/out.s"; then
             object network.c -arch "$arch"; set -- "$@" "$object" -lcurl
+            if [ -n "$requests" ]; then object network_async.c -arch "$arch"; set -- "$@" "$object"; fi
         fi
+        if [ -n "$tasks" ]; then object async.c -arch "$arch"; set -- "$@" "$object"; fi
         cc -arch "$arch" "$@"
         return
     fi
@@ -166,7 +174,7 @@ link() {
     if [ -n "$window" ]; then
         pkg-config --exists gtk+-3.0 2>/dev/null ||
             fail "Windows need GTK 3 and pkg-config. On Debian or Ubuntu: sudo apt install libgtk-3-dev pkg-config"
-        object window.c; set -- "$@" "$object"
+        object window.c ${tasks:+-DSUGYA_ASYNC}; set -- "$@" "$object"
         # shellcheck disable=SC2046 # one word for each option
         object window_linux.c $(pkg-config --cflags gtk+-3.0)
         # shellcheck disable=SC2046
@@ -176,10 +184,13 @@ link() {
         pkg-config --exists libcurl 2>/dev/null ||
             fail "The network needs libcurl and pkg-config. On Debian or Ubuntu: sudo apt install libcurl4-openssl-dev pkg-config"
         # shellcheck disable=SC2046
+        [ -z "$requests" ] || { object network_async.c $(pkg-config --cflags libcurl); set -- "$@" "$object"; }
+        # shellcheck disable=SC2046
         object network.c $(pkg-config --cflags libcurl)
         # shellcheck disable=SC2046
         set -- "$@" "$object" $(pkg-config --libs libcurl)
     fi
+    if [ -n "$tasks" ]; then object async.c; set -- "$@" "$object"; fi
     cc "$@" -lm
 }
 

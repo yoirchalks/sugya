@@ -610,7 +610,7 @@ struct WindowsX86: X86 {
     vector<string> variableRegisters() override { return {}; }
     set<string> moduleCalls; // functions of imported modules
     string symbol(string name) override {
-        for(string family:{"sugya_window_","sugya_math_","sugya_world_","sugya_file_","sugya_map_"})
+        for(string family:{"sugya_window_","sugya_math_","sugya_world_","sugya_file_","sugya_map_","sugya_task_"})
             if(name.rfind(family,0)==0) moduleCalls.insert(name);
         return name;
     }
@@ -1106,6 +1106,7 @@ struct Compiler {
     // A type is a number, מילתא, a class name, סדרא followed by any type, or מילון
     // followed by the type of its keys, which is מנינא or מילתא, and any type.
     // דילמא before a class is that object or ליכא, which is a null reference.
+    // הבטחה before any type is what an async function will return.
     // All but numbers are counted references.
     using Type=string;
     struct Method { string runtime; vector<Type> args; Type returns; };
@@ -1118,7 +1119,7 @@ struct Compiler {
         integer,signedInteger,unsignedInteger,shortInteger,longInteger,
         floating,doubleFloating,decimal,fixedPoint
     };
-    const Type arrayPrefix="סדרא ", mapPrefix="מילון ", maybePrefix="דילמא ";
+    const Type arrayPrefix="סדרא ", mapPrefix="מילון ", maybePrefix="דילמא ", promisePrefix="הבטחה ";
     const Type nothing="ליכא"; // the type of ליכא itself, which fits any דילמא
     // Built-in objects, whose names exist only in a file that imports them. There
     // is one of each, so the value itself is empty.
@@ -1247,10 +1248,13 @@ struct Compiler {
     bool isMaybe(const Type& t) { return t.rfind(maybePrefix,0)==0; }
     // The type of the object, if there is one.
     Type certain(const Type& t) { return isMaybe(t)?t.substr(maybePrefix.size()):t; }
+    bool isPromise(const Type& t) { return t.rfind(promisePrefix,0)==0; }
+    Type promised(const Type& t) { return t.substr(promisePrefix.size()); }
     bool isObject(const Type& t) { return classes.count(t) || interfaces.count(t); }
-    // What remains after all arrays, maps and דילמא.
+    // What remains after all arrays, maps, promises and דילמא.
     Type innermost(Type t) {
-        while(isArray(t) || isMap(t) || isMaybe(t)) t=isMaybe(t)?certain(t):element(t);
+        while(isArray(t) || isMap(t) || isMaybe(t) || isPromise(t))
+            t=isMaybe(t)?certain(t):isPromise(t)?promised(t):element(t);
         return t;
     }
     bool known(const Type& t) {
@@ -1264,11 +1268,13 @@ struct Compiler {
     }
     // Objects and arrays cannot be printed or joined.
     void plain(const Type& t,string error) {
-        if(!numeric(t) && t!=textual && !isComplex(t)) throw runtime_error(error+t);
+        if(!numeric(t) && t!=textual && !isComplex(t))
+            throw runtime_error(error+t+(isPromise(t)?". האם חסר המתן?":""));
     }
     Type typeName() {
         string name=next();
         if(name=="סדרא") return arrayPrefix+typeName();
+        if(name==promise && !ownPromise) return promisePrefix+typeName();
         if(name=="דילמא") {
             Type type=typeName();
             if(numeric(type) || isComplex(type) || type==textual || type!=innermost(type) || imported.count(type))
@@ -1282,9 +1288,81 @@ struct Compiler {
     }
     // A field marked צניעא is private to the class that declares it.
     struct Variable { string name; Type type; string privateTo=""; };
-    struct Function { string label; vector<Variable> args; Type returns; int line; bool hidden=false, abstract=false; };
+    // An async function returns a promise. Its label is that of a wrapper, which starts
+    // a task that calls the body.
+    struct Function {
+        string label; vector<Variable> args; Type returns; int line; bool hidden=false, abstract=false, async=false;
+        string body() const { return label+"Task"; }
+    };
     map<string,Function> functions;
     string current;
+    // What הדר needs in the current function.
+    Type result() {
+        const Function& f=functions.at(current);
+        return f.async?promised(f.returns):f.returns;
+    }
+    // The words of async functions are not reserved. What a program calls by one of
+    // these names comes first.
+    const string async="אדהכי", waiting="המתן", promise="הבטחה";
+    bool ownPromise=false; // a class or an interface
+    bool named(const string& name) {
+        return slots.count(name) || constants.count(name) || functions.count(name) || isObject(name);
+    }
+    bool tasks=false;        // whether the program calls async.c
+    bool awaitsNetwork=false; // whether המתן is directly before the next call
+    void taskCall(const string& name) {
+        tasks=true;
+        target.runtime("sugya_task_"+name);
+    }
+    // המתן has been read: a promise, or a call of רשתא.
+    Type await() {
+        if(!current.empty() && !functions.at(current).async)
+            throw runtime_error("המתן שייך רק לתוכנית הראשית או ל"+async+" מהלך");
+        awaitsNetwork=peek()==network && imported.count(network) && pos+1<tokens.size() && tokens[pos+1]==".";
+        Type type=expr(6);
+        if(!isPromise(type)) throw runtime_error("המתן צריך הבטחה, ולא "+type);
+        target.resultArgument();
+        taskCall("await");
+        literal.clear();
+        called=calledInChain=true;
+        return promised(type);
+    }
+    // הבטחה.name( has been read.
+    Type promiseMethod(const string& name) {
+        if(name=="השהה") {
+            wholeNumber();
+            target.resultArgument();
+            taskCall("sleep");
+            expect(")");
+            return promisePrefix+integer;
+        }
+        if(name!="כולם" && name!="ראשון") throw runtime_error("פעולה לא מוכרת "+promise+"."+name);
+        Type type=expr();
+        if(!isArray(type) || !isPromise(element(type)))
+            throw runtime_error("סוג ארגומנט שגוי, נדרש "+arrayPrefix+promise+", ולא "+type);
+        type=promised(element(type));
+        expect(")");
+        target.resultArgument();
+        target.argument(1,managed(type));
+        taskCall(name=="כולם"?"all":"race");
+        return promisePrefix+(name=="כולם"?arrayPrefix+type:type);
+    }
+    // Move the arguments to a task that runs the body, and return its promise.
+    void startTask(const Function& f) {
+        for(size_t i=0;i<f.args.size();++i) target.storeParameter(i,8*(i+1));
+        target.stringArgument(f.body());
+        target.argument(1,managed(promised(f.returns)));
+        taskCall("new");
+        for(size_t i=0;i<f.args.size();++i) {
+            target.push();
+            target.load(8*(i+1));
+            target.joinArguments(0);
+            taskCall(f.args[i].name=="דידי"?"receiver":"argument");
+        }
+        target.resultArgument();
+        taskCall("start");
+        target.leave();
+    }
     bool returned=false; // whether every path to this point has returned
     static const size_t maxArguments=6;
 
@@ -1885,6 +1963,8 @@ struct Compiler {
             module==files?"sugya_file_":module==network?"sugya_net_":"sugya_window_";
         if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+module+"."+name);
         permit(module);
+        bool start=awaitsNetwork;
+        awaitsNetwork=false;
         vector<Type> args;
         if(!take(")")) {
             do {
@@ -1908,6 +1988,10 @@ struct Compiler {
             if(form.automatic) for(int i=0;i<4;++i,++count) {
                 target.number(-4611686018427387904LL); // AUTOMATIC in window.c
                 target.push();
+            }
+            if(start) {
+                tasks=true;
+                return finishCall(family+"start_"+form.method.runtime,count,promisePrefix+form.method.returns);
             }
             return finishCall(family+form.method.runtime,count,form.method.returns);
         }
@@ -2278,6 +2362,7 @@ struct Compiler {
                 called=false;
                 return integer;
             }
+            if (t==waiting && !named(t)) return await();
             if (t.front()=='"') {
                 type=textual; owned=true;
                 string label="Lstr"+to_string(++serial);
@@ -2305,6 +2390,12 @@ struct Compiler {
                     type=t;
                 }
                 owned=managed(type);
+            } else if (t==promise && peek()=="." && !named(t)) {
+                next();
+                string name=identifier();
+                expect("(");
+                type=promiseMethod(name);
+                owned=call=true;
             } else if (importable(t) && !slots.count(t) && peek()!="(") {
                 throw runtime_error("כדי להשתמש ב"+t+" יש לכתוב בראש הקובץ: אייתי "+t);
             } else if (t=="אין" || t=="לאו") target.number(t=="אין");
@@ -2519,7 +2610,7 @@ struct Compiler {
         target.line(line);
         if (take("הדר")) {
             if (current.empty()) throw runtime_error("הדר מחוץ לפעולה");
-            if(!accept(expr(),functions.at(current).returns)) throw runtime_error("סוג החזרה שגוי, נדרש "+functions.at(current).returns);
+            if(!accept(expr(),result())) throw runtime_error("סוג החזרה שגוי, נדרש "+result());
             cleanup();
             returned=true;
             target.leave();
@@ -2605,6 +2696,11 @@ struct Compiler {
             if (loop) target.label("Lloop"+id);
             condition(expr());
             target.branch(false,"Lend"+id);
+        } else if (peek()==waiting && !named(waiting) && (tokens.size()<2 || tokens[1]!="=")) {
+            if(managed(primary())) {
+                target.resultArgument();
+                target.runtime("sugya_release");
+            }
         } else {
             bool constant=startsConstant();
             if(constant) ++pos;
@@ -2830,6 +2926,8 @@ struct Compiler {
         auto checkClosed=[&] {
             if (!owner.empty() || !contract.empty() || !current.empty() || nesting) throw runtime_error(braces?"חסר }":"חסר הדרן");
         };
+        for(auto& row:rows) if(row.second.size()>1 && row.second[1]==promise &&
+            (row.second[0]=="מינא" || row.second[0]=="תנאי")) ownPromise=true;
         bool top=true; // only imports so far in this file
         size_t source=string::npos;
         for(size_t k=0;k<rows.size();++k) {
@@ -2862,6 +2960,15 @@ struct Compiler {
                 continue;
             }
             top=false;
+            // The first word of a function, after צניעא.
+            bool isAsync=false;
+            size_t word=tokens[0]=="צניעא";
+            if(word+1<tokens.size() && tokens[word]==async &&
+               (tokens[word+1]=="מהלך" || tokens[word+1]=="אמר" || tokens[word+1]=="בנה")) {
+                if(tokens[word+1]=="בנה") throw runtime_error(async+" אינו שייך לבנה");
+                isAsync=true;
+                tokens.erase(tokens.begin()+word);
+            }
             bool hidden=take("צניעא");
             if(hidden) {
                 if(owner.empty() || !current.empty() || (peek()!="מהלך" && peek()!="אמר"))
@@ -2973,7 +3080,8 @@ struct Compiler {
                     if(classes.count(current) || interfaces.count(current) || imported.count(current)) throw runtime_error("שם כפול");
                 }
                 if (functions.count(current)) throw runtime_error("פעולה כבר קיימת");
-                Function f{"Lfn"+to_string(functions.size()),{},returns,line,hidden,!contract.empty()};
+                if(isAsync) returns=promisePrefix+returns;
+                Function f{"Lfn"+to_string(functions.size()),{},returns,line,hidden,!contract.empty(),isAsync};
                 if(!owner.empty()) f.args.push_back({"דידי",owner});
                 if(f.abstract) f.args.push_back({"דידי",contract});
                 expect("(");
@@ -3015,6 +3123,8 @@ struct Compiler {
         }
         checkClasses();
         ostringstream output;
+        // The main program is emitted first, before it is known whether there are tasks.
+        const string finish="@finish\n";
         auto emit=[&](string name, Function f) {
             current=name;
             slots.clear(); types.clear(); fixed.clear(); returned=false;
@@ -3030,18 +3140,28 @@ struct Compiler {
                 tokens=row.second; pos=0;
                 statement();
             }
-            if(managed(f.returns) && !returned) {
+            Type returns=f.async?promised(f.returns):f.returns;
+            if(managed(returns) && !returned) {
                 line=f.line;
-                throw runtime_error("לא כל המסלולים מחזירים "+f.returns);
+                throw runtime_error("לא כל המסלולים מחזירים "+returns);
             }
             cleanup();
-            output<<target.function(f.label,variables);
+            if(name.empty()) target.code<<finish;
+            output<<target.function(f.async?f.body():f.label,variables);
+            if(!f.async) return;
+            target.code.str("");
+            startTask(f);
+            output<<target.function(f.label,f.args.size());
         };
         emit("",{target.symbol("main"),{},integer,0});
         for (auto& item:functions) if(!item.second.abstract) emit(item.first,item.second);
         output<<emitDispatchers();
+        string program=output.str();
+        target.code.str("");
+        if(tasks) taskCall("finish");
+        program.replace(program.find(finish),finish.size(),target.code.str());
         // The header comes last, once it is known what the program calls.
-        string program=target.header()+output.str();
+        program=target.header()+program;
         cout<<(optimize?target.peephole(program):program)
             <<target.footer()<<literals.str()<<target.note()<<target.end();
     }

@@ -13,16 +13,20 @@ case $(uname -s) in
         # Paths are native from here on, so Git Bash must not rewrite arguments.
         export MSYS2_ARG_CONV_EXCL='*'
         cl -nologo -std:c++17 -utf-8 -EHsc "-Fo$d/sugya.obj" "-Fe$d/sugya.exe" sugya.cpp >&2
+        cl -nologo -c -TC -utf-8 "-Fo$d/async.obj" async.c >&2
         cl -nologo -c -TC -utf-8 "-Fo$d/runtime.obj" runtime.c >&2;;
     *) platform=native; c++ -std=c++17 sugya.cpp -o "$d/sugya";;
 esac
 link() {
+    tasks=''
+    ! grep -q sugya_task_ "$2" || tasks=1
     if [ $platform = windows ]; then
         ml64 -nologo -c -Fo "$3.obj" "$2" >&2
-        cl -nologo "-Fe$3.exe" "$3.obj" "$d/runtime.obj" >&2
+        cl -nologo "-Fe$3.exe" "$3.obj" "$d/runtime.obj" ${tasks:+"$d/async.obj"} >&2
     elif [ "$(uname -s)" = Darwin ]; then
         # Compile each C file only once for an architecture, as the launcher does.
         [ -f "$d/runtime-$1.o" ] || cc -O2 -ffp-contract=off -arch "$1" -c runtime.c -o "$d/runtime-$1.o"
+        [ -z "$tasks" ] || [ -f "$d/async-$1.o" ] || cc -O2 -arch "$1" -c async.c -o "$d/async-$1.o"
         if grep -q sugya_window_ "$2"; then
             if [ ! -f "$d/window_mac-$1.o" ]; then
                 cc -arch "$1" -c window.c -o "$d/window-$1.o"
@@ -32,10 +36,11 @@ link() {
                 -framework Cocoa -framework QuartzCore -o "$3"
         elif grep -q sugya_net_ "$2"; then
             cc -arch "$1" "$2" "$d/runtime-$1.o" network.c -lcurl -o "$3"
-        else cc -arch "$1" "$2" "$d/runtime-$1.o" -o "$3"; fi
+        else cc -arch "$1" "$2" "$d/runtime-$1.o" ${tasks:+"$d/async-$1.o"} -o "$3"; fi
     else
         [ -f "$d/runtime.o" ] || cc -O2 -ffp-contract=off -c runtime.c -o "$d/runtime.o"
-        cc "$2" "$d/runtime.o" -o "$3" -lm
+        [ -z "$tasks" ] || [ -f "$d/async.o" ] || cc -O2 -c async.c -o "$d/async.o"
+        cc "$2" "$d/runtime.o" ${tasks:+"$d/async.o"} -o "$3" -lm
     fi
 }
 run() {
@@ -2005,6 +2010,209 @@ test "$(run "$d/check")" = '300001 300006
 קק1 קל'
 SUGYA_TRACE=1 "$d/program" 2>"$d/trace" >/dev/null
 test "$(grep -c '^new' "$d/trace")" = "$(grep -c 'refs=0' "$d/trace")"
+# Async functions and promises. The order is that of the same program in JavaScript.
+cat > "$d/tasks" <<'END'
+לשנא דארמית
+תנאי עובד {
+    אדהכי מהלך מילתא עשה(נ)
+}
+מינא בסיס(מילתא שם) מקיים עובד {
+    אדהכי מהלך מילתא עשה(נ) {
+        המתן הבטחה.השהה(נ)
+        הדר דידי.שם צרף נ
+    }
+}
+מינא יורש() תולדת בסיס {
+    אדהכי מהלך מילתא עשה(נ) {
+        הדר (המתן אב.עשה(נ)) צרף "!"
+    }
+    צניעא אדהכי מהלך סוד() { הדר 7 }
+    אדהכי מהלך גלה() { הדר המתן דידי.סוד() }
+}
+אדהכי אמר רב מיד(נ) { הדר נ }
+אדהכי מהלך סדר(מילתא שם, כמה) {
+    תא שמע(שם צרף " התחיל")
+    כל א מן 0 עד כמה {
+        המתן מיד(א)
+        תא שמע(שם צרף א)
+    }
+    הדר כמה
+}
+אדהכי מהלך מילתא שש(א, מילתא ב, כפול ג, קצר ד, סדרא מילתא ה, צף ו) {
+    המתן הבטחה.השהה(1)
+    הדר "" צרף א צרף ב צרף ג צרף ד צרף ה[0] צרף ו
+}
+אדהכי מהלך דילמא בסיס אולי(נ) {
+    המתן מיד(0)
+    אי נ { הדר בסיס("יש") }
+    הדר ליכא
+}
+אדהכי מהלך כפול חצי(כפול נ) { הדר נ פליג 2 }
+מהלך הבטחה מילתא זמני() {
+    פירושא העצם נעלם לפני שהמשימה מסתיימת
+    יהא ע ליהוי יורש("זמני")
+    הדר ע.עשה(5)
+}
+יהא א ליהוי סדר("א", 3)
+יהא ב ליהוי סדר("ב", 1)
+תא שמע "ראשי"
+תא שמע(המתן א אוסיף המתן ב זימני 10)
+תא שמע(המתן א)
+תא שמע(המתן שש(1, "ב", 2.5, 4, ["ה"], 0.5))
+תא שמע(המתן זמני())
+תא שמע(המתן יורש("").גלה())
+תא שמע(המתן חצי(3))
+תא שמע((המתן אולי(0)) שוי ליכא)
+תא שמע((המתן אולי(1)).שם)
+יהא עובד ע ליהוי יורש("ממשק")
+תא שמע((המתן ע.עשה(3)).מנין())
+כל ש בגו המתן הבטחה.כולם([ע.עשה(9), ע.עשה(1)]) {
+    תא שמע(ש)
+}
+תא שמע(המתן הבטחה.ראשון([ע.עשה(30), ע.עשה(1)]))
+תא שמע((המתן הבטחה.כולם(סדרא הבטחה מילתא())).מנין())
+יהא מילון מילתא הבטחה מנינא מ ליהוי מילון מילתא הבטחה מנינא()
+מ["א"] ליהוי מיד(5)
+אי 1 שוי 1 ובהדי המתן מ["א"] שוי 5 { תא שמע("מילון") }
+סדר("נשכח", 1)
+תא שמע "סוף"
+END
+test "$(run "$d/tasks")" = 'א התחיל
+ב התחיל
+ראשי
+א0
+ב0
+א1
+א2
+13
+3
+1ב2.54ה0.5
+זמני5!
+7
+1.5
+1
+יש
+6
+ממשק9!
+ממשק1!
+ממשק1!
+0
+מילון
+נשכח התחיל
+סוף
+נשכח0'
+balanced
+SUGYA_COLLECT=1 balanced
+# Many at once, which end from the last to the first.
+cat > "$d/check" <<'END'
+אדהכי מהלך ישן(נ)
+    המתן הבטחה.השהה(נ / 100)
+    הדר נ
+הדרן
+יהא ה = סדרא הבטחה מנינא()
+כל א מן 0 עד 10000
+    ה.הוסף(ישן(9999 - א))
+הדרן
+יהא ס = 0
+כל נ בגו המתן הבטחה.כולם(ה)
+    ס = ס + נ
+הדרן
+תא שמע(ס)
+END
+test "$(run "$d/check")" = 49995000
+# Objects and promises in a circle, also while a task still uses them.
+cat > "$d/check" <<'END'
+לשנא דארמית
+מינא חוליה(מנינא ערך, סדרא הבטחה חוליה הבא) {
+    אדהכי מהלך חוליה עצמי() {
+        המתן הבטחה.השהה(דידי.ערך)
+        הדר דידי
+    }
+}
+כל א מן 0 עד 50 {
+    יהא ח ליהוי חוליה(א שיורא 3, סדרא הבטחה חוליה())
+    ח.הבא.הוסף(ח.עצמי())
+    אי א שיורא 10 שוי 0 { תא שמע((המתן ח.הבא[0]).ערך) }
+}
+END
+test "$(circles "$d/check")" = '0
+1
+2
+0
+1'
+# A program may use these words as its own names.
+cat > "$d/check" <<'END'
+מינא הבטחה(מילתא המתן)
+    מהלך מילתא השהה(נ)
+        הדר דידי.המתן צרף נ
+    הדרן
+הדרן
+מהלך אדהכי(המתן)
+    המתן = המתן + 1
+    הדר המתן
+הדרן
+מהלך מילתא קרא(הבטחה הבטחה)
+    הדר הבטחה.השהה(2)
+הדרן
+יהא המתן = 3
+יהא הבטחה ה = הבטחה("שלי")
+המתן = המתן + 1
+תא שמע(אדהכי(המתן))
+תא שמע(קרא(ה))
+END
+test "$(run "$d/check")" = '5
+שלי2'
+# Nothing of async.c is in a program without async functions.
+if grep -q sugya_task_ "$d/program.s"; then exit 1; fi
+if [ $platform = native ] && nm "$d/program" | grep -q sugya_task; then exit 1; fi
+test "$(run examples/25-async.sugya)" = 'לחם בתנור
+עוגה בתנור
+פיתה בתנור
+עורכים את השולחן
+פיתה מוכן
+עוגה מוכן
+לחם מוכן
+דקות אפיה: 55'
+test "$(run tutorials/solutions/25-async.sugya)" = 'ארנב הגיע
+המנצח: ארנב
+סוס הגיע
+צב הגיע
+הגיעו 3'
+while IFS='|' read -r source message; do
+    printf "$source\n" > "$d/check"
+    if "$d/sugya" "$d/check" >/dev/null 2>"$d/error"; then echo "No error: $source" >&2; exit 1; fi
+    grep -q "$message" "$d/error" || { echo "$source" >&2; cat "$d/error" >&2; exit 1; }
+done <<'END'
+מהלך א()\nהמתן הבטחה.השהה(1)\nהדרן|לתוכנית הראשית
+המתן 5|המתן צריך הבטחה, ולא מנינא
+תא שמע(הבטחה.השהה(1))|חסר המתן
+יהא א = הבטחה.השהה(1) + 1|ציפיתי למספר
+אדהכי מהלך מילתא א()\nהדר 5\nהדרן|נדרש מילתא
+אדהכי מהלך מילתא א()\nהדרן|לא כל המסלולים
+מינא א()\nאדהכי בנה()\nהדרן\nהדרן|אינו שייך לבנה
+הבטחה.חסר()|לא מוכרת הבטחה.חסר
+הבטחה.כולם([1])|נדרש סדרא הבטחה
+הבטחה.השהה("א")|ציפיתי למספר
+יהא הבטחה מילתא א = הבטחה.השהה(1)|אין להשים
+תנאי ת\nאדהכי מהלך א()\nהדרן\nמינא מ() מקיים ת\nמהלך א()\nהדרן\nהדרן|החתימה
+END
+# A task that waits for itself, and a race without promises.
+cat > "$d/check" <<'END'
+אדהכי מהלך א(סדרא הבטחה מנינא ה)
+    המתן הבטחה.השהה(0)
+    הדר המתן ה[0]
+הדרן
+יהא ה = סדרא הבטחה מנינא()
+ה.הוסף(א(ה))
+END
+if run "$d/check" 2>"$d/error"; then exit 1; fi
+grep -q 'לא תתקיים' "$d/error"
+echo 'המתן ה[0]' >> "$d/check"
+if run "$d/check" 2>"$d/error"; then exit 1; fi
+grep -q 'לא תתקיים' "$d/error"
+echo 'הבטחה.ראשון(סדרא הבטחה מנינא())' > "$d/check"
+if run "$d/check" 2>"$d/error"; then exit 1; fi
+grep -q 'לפחות הבטחה אחת' "$d/error"
 # What -O does to the code. The suite with OPT=-O tests that the code is right.
 cat > "$d/check" <<'END'
 מהלך סכום(נ)
@@ -2028,7 +2236,7 @@ done
 # The other architecture cannot always run here, but Apple tools can link it.
 if [ "$(uname -s)" = Darwin ]; then
     case $arch in arm64) other=x86_64;; *) other=arm64;; esac
-    for f in examples/*.sugya "$d/check"; do
+    for f in examples/*.sugya "$d/tasks" "$d/check"; do
         "$d/sugya" "$f" ${OPT:-} --arch $other > "$d/other.s"
         link $other "$d/other.s" "$d/other"
     done

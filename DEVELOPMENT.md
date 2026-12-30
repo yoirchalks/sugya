@@ -59,6 +59,7 @@ behavior is explicitly described elsewhere in this guide.
 | Arrays | ✅ | Built-in growable `סדרא` of any type. |
 | Nested arrays | ✅ | An array may hold arrays or maps, to any depth. |
 | Maps | ✅ | Built-in `מילון` from integers or text to any type. |
+| Async functions | ✅ | `אדהכי` before `מהלך`, `המתן` and `הבטחה`, on one thread. |
 | Objects as function arguments | ✅ | Parameters may be typed as text or a class. |
 | Returning objects from functions | ✅ | A return type precedes the function name. |
 
@@ -116,6 +117,26 @@ The runtime is linked into every generated executable.
 use it. It accepts only HTTP and HTTPS, so that an address cannot name a file, and an
 HTTPS address cannot lead to an HTTP one. Test it with `sh test-network.sh`, which needs
 Python for its server.
+
+### Tasks
+
+`async.c` implements async functions and promises. It is linked only when the assembly calls
+`sugya_task_`, and `network_async.c` only when it calls `sugya_net_start_`. A program without
+them must not contain any symbol of these files, so `runtime.c` knows nothing about tasks.
+`window.c` is compiled with `SUGYA_ASYNC` for programs that have both, and then asks
+`async.c` how long it may wait.
+
+Each task has a stack of its own, and `sugya_task_switch` changes from one to another. On
+Windows, tasks are fibers. A stack is needed because generated code keeps operands on the
+stack, and `-O` keeps variables in registers. `switch_to` must save all registers that calls
+preserve.
+
+`step()` does one thing at a time, in the order of JavaScript: first jobs, which continue
+what waited for a promise, then timers and requests. The main program has no stack to return
+to, so when it waits it calls `step()` itself.
+
+The label of an async function is a wrapper from `startTask()`, which moves the arguments to
+a new task and starts the body. So a call, also through a dispatcher, is like any other.
 
 ### Window
 
@@ -175,7 +196,7 @@ Commands are separated by semicolons, and each is one event:
 | `key NAME` | a key as `אירועים.נלחץ` names it, such as `פקודה+v` |
 | `hold NAME`, `let NAME` | keep a key down, and release it |
 | `delete` | Backspace |
-| `wait MS` | advance `כוותא.זמן()` |
+| `wait MS` | advance `כוותא.זמן()`; with async functions, also wait that long |
 | `resize W H` | resize the window |
 | `save PATH` | write the last frame as PNG |
 
@@ -630,6 +651,18 @@ The trace output is useful for finding:
 - missing retains
 - aliasing mistakes
 
+### Promises
+
+A promise is an object of three fields: whether it is settled, its result, and what waits for
+it. The mask marks the result if it is counted, so `release` and `collect()` need no special
+case. Whoever settles a promise holds a reference to it until then.
+
+- Every reference on the stack of a waiting task is counted, so `collect()` sees it as in use.
+- &lrm;`דידי` is borrowed, but the caller may be gone when a task continues. The task therefore
+  holds a reference to it, from `sugya_task_receiver()`.
+- Only one task runs at a time, and it changes only in `המתן`, in `כוותא.פעיל()` and when an
+  async function starts or ends. No runtime function is then in the middle of a change.
+
 ## 8. Calling convention
 
 ### x86-64
@@ -830,7 +863,7 @@ When adding a runtime function:
 5. add tests for success and failure
 6. document the behavior in `README.md`
 
-The runtime is currently single-threaded. Do not introduce concurrency
+The runtime is single-threaded, and tasks take turns. Do not introduce concurrency
 assumptions without revisiting reference-counting and allocation behavior.
 
 ## 11. Adding a class or object feature
@@ -900,7 +933,9 @@ Update this list when a change removes a limitation or adds one.
 
 - There is no separate intermediate representation.
 - Optimization is limited to small rewrites of the assembly. There is no register allocation.
-- Reference counting is not safe for use from several threads.
+- Reference counting is not safe for use from several threads, so async functions share one.
+- A task has a stack of 1 MB, less than the main program.
+- Files, `עלמא.שורה()` and requests without `המתן` hold up all tasks.
 - The `Value` layout and the calling conventions are fixed.
 
 These limitations can be removed, but each removal should be treated as a

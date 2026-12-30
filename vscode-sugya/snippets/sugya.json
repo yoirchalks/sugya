@@ -16,6 +16,16 @@
     ],
     "description": "Declare a Sugya function"
   },
+  "Async function": {
+    "prefix": "async",
+    "body": [
+      "אדהכי מהלך ${1:name}(${2:argument}) {",
+      "    המתן ${3:הבטחה.השהה(100)}",
+      "    $0",
+      "}"
+    ],
+    "description": "Declare a Sugya async function"
+  },
   "Class": {
     "prefix": "class",
     "body": [

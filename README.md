@@ -394,6 +394,9 @@ Sugya registry:
 ./sugya run examples/registry.sugya -- words
 ```
 
+These functions hold up the whole program until the answer arrives. After `המתן`, other
+work goes on: see [Async functions](#async-functions).
+
 This works on macOS, and on Linux with `libcurl4-openssl-dev` and `pkg-config`, but not yet
 on Windows.
 
@@ -756,6 +759,54 @@ An untyped parameter or function is integer.
 
 See [examples/functions.sugya](examples/functions.sugya) and
 [examples/nested.sugya](examples/nested.sugya).
+
+### Async functions
+
+A function marked `אדהכי` can wait while the rest of the program goes on, as an `async`
+function in JavaScript:
+
+```text
+אייתי רשתא
+אדהכי מהלך מילתא הבא(מילתא כתובת) {
+    המתן הבטחה.השהה(100)
+    הדר המתן רשתא.קרא(כתובת)
+}
+
+יהא א ליהוי הבא("https://example.com")
+יהא ב ליהוי הבא("https://example.org")
+כל דף בגו המתן הבטחה.כולם([א, ב]) {
+    תא שמע(דף)
+}
+```
+
+| Sugya | JavaScript | Meaning |
+|---|---|---|
+| `אדהכי מהלך מילתא א()` | `async function` | a call returns a promise, of type `הבטחה מילתא` |
+| `המתן א` | `await` | wait for a promise, and give its result |
+| `הבטחה.השהה(נ)` | `setTimeout` | a promise that ends after `נ` milliseconds |
+| `הבטחה.כולם(סדרא)` | `Promise.all` | the results of all promises, in the order of the array |
+| `הבטחה.ראשון(סדרא)` | `Promise.race` | the result of the first that has one |
+
+- A call runs at once, up to its first `המתן`. `המתן` always lets others go on, even if the
+  promise already has its result.
+- Only the main program and functions marked `אדהכי` may use `המתן`. Methods can be marked
+  too, also in a `תנאי`, but not `בנה`.
+- &lrm;`המתן` belongs to the value directly after it: write `(המתן א).מנין()`.
+- &lrm;`המתן` before `רשתא.קרא`, `רשתא.שלח` or `רשתא.קיים` lets others go on until the answer
+  arrives. This needs libcurl 7.66 or newer.
+- A program ends when everything that it started has ended, unless it uses `עלמא.סיים`.
+- There are no exceptions, so a failure in an async function ends the program. So does
+  waiting for something that can never happen, such as a function that waits for itself.
+
+Everything runs on one thread, one function at a time, so nothing changes between two
+waits. A calculation, a file or `עלמא.שורה()` holds up everything else. While a window
+waits in `כוותא.פעיל()`, async functions go on, at the beginning of a frame.
+
+&lrm;`אדהכי`, `המתן` and `הבטחה` are not reserved. If a program gives one of these names to
+something of its own, that comes first.
+
+See [examples/25-async.sugya](examples/25-async.sugya) and
+[tutorial 25](tutorials/25-async.md).
 
 ## 8. Classes and objects
 
@@ -1414,7 +1465,9 @@ and final frees.
 | `runtime.c` | Allocation, reference counting, text, arrays, mathematics, files, input, and printing |
 | `window.c`, `window.h` | The `כוותא` window: components, layout and input |
 | `window_mac.m`, `window_linux.c`, `window_windows.cpp` | Drawing and events on each system |
-| `network.c` | The `רשתא` module, with libcurl |
+| `network.c`, `network.h` | The `רשתא` module, with libcurl |
+| `network_async.c` | Requests of `רשתא` after `המתן` |
+| `async.c` | Async functions and promises |
 | `sugya` | Command-line interface for macOS and Linux |
 | `package.sh` | Package manager, run by `sugya` |
 | `sugya.cmd` | Native Windows launcher using `cl` and `ml64` |

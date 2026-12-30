@@ -1071,10 +1071,10 @@ Value *sugya_math_complex_text(Value *value) {
 // The point on the unit circle after k of n equal steps. It is reduced to an eighth
 // of the circle, so that the quarters are exact and symmetric points agree.
 static void circle_point(long long k,long long n,double *x,double *y) {
-    long long quarter=4*k/n,rest=4*k%n,near=2*rest>n?n-rest:rest;
-    double angle=(double)near/(double)n*(3.14159265358979323846/2);
-    double wide=cos(angle),high=2*near==n?wide:sin(angle);
-    if(near!=rest) { double swap=wide; wide=high; high=swap; }
+    long long quarter=4*k/n,rest=4*k%n,nearest=2*rest>n?n-rest:rest;
+    double angle=(double)nearest/(double)n*(3.14159265358979323846/2);
+    double wide=cos(angle),high=2*nearest==n?wide:sin(angle);
+    if(nearest!=rest) { double swap=wide; wide=high; high=swap; }
     if(quarter&1) { double swap=wide; wide=-high; high=swap; }
     *x=quarter&2?-wide:wide;
     *y=quarter&2?-high:high;

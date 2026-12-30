@@ -16,6 +16,8 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstdlib>
 #include <stdexcept>
 #include <cstring>
 #include <cmath>
@@ -144,6 +146,82 @@ struct Target {
     virtual string note()=0;
     virtual string end()=0;
     virtual string peephole(string input)=0;
+
+    // Helpers of peephole(), which rewrites the text of the program by lines.
+    static bool starts(const string& row,const string& start) { return row.compare(0,start.size(),start)==0; }
+    static vector<string> split(const string& input) {
+        vector<string> rows;
+        istringstream in(input);
+        string row;
+        while(getline(in,row)) rows.push_back(row);
+        return rows;
+    }
+    static string joined(const vector<string>& rows) {
+        string result;
+        for(auto& row:rows) result+=row+"\n";
+        return result;
+    }
+    static bool constant(const string& text,long long& value) {
+        size_t digits=text.size()>1 && text[0]=='-';
+        if(text.empty() || text.find_first_not_of("0123456789",digits)!=string::npos) return false;
+        errno=0;
+        value=strtoll(text.c_str(),nullptr,10);
+        return !errno;
+    }
+    static long long wrapped(char op,long long a,long long b) {
+        unsigned long long x=a,y=b;
+        return (long long)(op=='+'?x+y:op=='-'?x-y:x*y);
+    }
+    // Whether the result is not used after this row: a statement or a round ends.
+    static bool finished(const vector<string>& rows,size_t i) {
+        return i<rows.size() && (starts(rows[i],"  # line") || starts(rows[i],"  // line") ||
+            starts(rows[i],"  jmp Lloop") || starts(rows[i],"  b Lloop"));
+    }
+    // Whether the result is not used at a label: Lend and Lthen follow a condition.
+    static bool afterCondition(const string& label) { return starts(label,"Lend") || starts(label,"Lthen"); }
+    // ובהדי and או jump to a label with the value of the condition so far. When the
+    // whole condition only decides on a branch, jump to where that branch leads.
+    // truth normalizes the result, and test comes before zero or nonzero, if any.
+    static vector<string> threadConditions(vector<string> rows,const vector<string>& truth,
+            const string& test,const string& zero,const string& nonzero) {
+        map<string,size_t> jumps;
+        vector<size_t> labels;
+        for(size_t i=0;i<rows.size();++i) {
+            if(starts(rows[i],"Lbool")) labels.push_back(i);
+            for(auto& jump:{zero,nonzero})
+                if(starts(rows[i],jump+"Lbool")) jumps[rows[i].substr(jump.size())]=i;
+        }
+        vector<bool> gone(rows.size());
+        map<size_t,string> after; // labels to add behind a row
+        // From the last, so that a condition inside another finds its final target.
+        for(size_t k=labels.size();k--;) {
+            size_t i=labels[k],next=i+1;
+            string label=rows[i].substr(0,rows[i].size()-1);
+            bool match=jumps.count(label);
+            for(auto& row:truth) match=match && next<rows.size() && rows[next++]==row;
+            // The labels and tests of conditions around this one may be gone.
+            while(next<rows.size() && gone[next]) ++next;
+            if(match && !test.empty()) match=next<rows.size() && rows[next++]==test;
+            if(!match || next>=rows.size()) continue;
+            bool ifZero=starts(rows[next],zero);
+            if(!ifZero && !starts(rows[next],nonzero)) continue;
+            string& jump=rows[jumps[label]];
+            bool jumpZero=starts(jump,zero);
+            string target=rows[next].substr((ifZero?zero:nonzero).size());
+            if(jumpZero!=ifZero) {
+                target="Lthen"+label.substr(5);
+                after[next]=target+":\n"+(after.count(next)?after[next]:"");
+            }
+            jump=(jumpZero?zero:nonzero)+target;
+            for(size_t j=i;j<=i+truth.size();++j) gone[j]=true;
+        }
+        vector<string> out;
+        for(size_t i=0;i<rows.size();++i) {
+            if(!gone[i]) out.push_back(rows[i]);
+            if(after.count(i)) for(auto& row:split(after[i])) out.push_back(row);
+        }
+        return out;
+    }
 };
 
 struct X86: Target {
@@ -331,49 +409,107 @@ struct X86: Target {
 #endif
     }
     string end() override { return ""; }
+    // Whether text can be the right operand of an instruction on 64 bits.
+    static bool operand(const string& text) {
+        long long value;
+        if(constant(text,value)) return value>=-2147483647-1 && value<=2147483647;
+        return text.find("rsp")==string::npos && (text[0]=='[' || (text[0]=='r' && text!="rax" && text!="rcx"));
+    }
     string peephole(string input) override {
+        const string load="  mov rax, ";
+        vector<string> rows=threadConditions(split(input),{"  test rax, rax","  setne al","  movzx eax, al"},
+            "  test rax, rax","  jz ","  jnz ");
         vector<string> out;
-        istringstream in(input);
-        string row;
+        // The operand that a row at the end of out puts in RAX, or nothing.
+        auto loaded=[&](size_t back) {
+            return out.size()>=back && starts(out[out.size()-back],load)?out[out.size()-back].substr(11):"";
+        };
         bool dead=false;
-        while (getline(in,row)) {
+        for(size_t i=0;i<rows.size();++i) {
+            string row=rows[i];
             // MASM marks procedures with PROC and ENDP instead of a label.
             if (!row.empty() && (row.back()==':' || row[0]!=' ')) dead=false;
             if (dead) continue;
             if (row=="  sub rsp, 0") continue;
-            if (row.rfind("  pop ",0)==0 && !out.empty() && out.back()=="  push rax") {
+            // Calculate with constants, unless a jump depends on the flags.
+            long long a,b;
+            if (out.size()>=2 && !starts(row,"  j") && constant(loaded(2),a)) {
+                string last=out.back();
+                char op=starts(last,"  add rax, ")?'+':starts(last,"  sub rax, ")?'-':starts(last,"  imul rax, ")?'*':0;
+                if (op && constant(last.substr(last.find(',')+2),b)) {
+                    out.pop_back();
+                    out.back()=load+to_string(wrapped(op,a,b));
+                }
+            }
+            if (starts(row,"  pop ") && !out.empty() && out.back()=="  push rax") {
                 out.pop_back();
                 string reg=row.substr(6);
                 if (reg=="rax") continue;
                 row="  mov "+reg+", rax";
             }
-            if ((row=="  mov rdi, rax" || row=="  mov rcx, rax") &&
-                !out.empty() && out.back().rfind("  mov rax, ",0)==0) {
-                row=row.substr(0,11)+out.back().substr(11);
+            if ((row=="  mov rdi, rax" || row=="  mov rcx, rax") && !loaded(1).empty()) {
+                row=row.substr(0,11)+loaded(1);
                 out.pop_back();
             }
-            // A comparison immediately used as a condition can branch on flags.
+            // Only the last of two loads counts.
+            if (starts(row,load) && !loaded(1).empty() && row.find("rax",11)==string::npos) out.pop_back();
             size_t n=out.size();
-            if (row.rfind("  jz Lend",0)==0 && n>=4 && out[n-1]=="  test rax, rax" &&
-                out[n-2]=="  movzx eax, al" && out[n-3].rfind("  set",0)==0 && out[n-4]=="  cmp rax, rcx") {
+            // The right operand did not need RAX, so the left one can stay there.
+            if (row=="  pop rax" && n>=2 && out[n-2]=="  push rax" && starts(out[n-1],"  mov rcx, ") &&
+                out[n-1].find("rsp")==string::npos) {
+                out.erase(out.end()-2);
+                continue;
+            }
+            if (n && starts(out[n-1],"  mov rcx, ")) {
+                string right=out[n-1].substr(11);
+                // RCX is not used again after these.
+                if ((row=="  add rax, rcx" || row=="  sub rax, rcx" || row=="  imul rax, rcx" || row=="  cmp rax, rcx") &&
+                    operand(right)) {
+                    row=row.substr(0,row.size()-3)+right;
+                    out.pop_back();
+                }
+                // Division by a constant other than 0 and -1 needs no checks.
+                else if (row=="  test rcx, rcx" && constant(right,b) && b && i+1<rows.size()) {
+                    string end;
+                    if (b!=-1 && starts(rows[i+1],"  jz Lerr")) end="Ldiv"+rows[i+1].substr(9)+":";
+                    else if (starts(rows[i+1],"  jnz Lnum")) end=rows[i+1].substr(6)+":";
+                    if (!end.empty()) {
+                        while(rows[i]!=end) ++i;
+                        continue;
+                    }
+                }
+            }
+            // A comparison immediately used as a condition can branch on flags, and
+            // then its left operand needs no register.
+            bool zero=starts(row,"  jz ");
+            if ((zero || starts(row,"  jnz ")) && n && out[n-1]=="  test rax, rax" &&
+                afterCondition(row.substr(zero?5:6))) {
                 static const map<string,string> inverse={{"g","le"},{"ge","l"},{"l","ge"},{"le","g"},{"e","ne"},{"ne","e"},
                     {"a","be"},{"ae","b"},{"b","ae"},{"be","a"}};
-                string cond=out[n-3].substr(5,out[n-3].size()-8);
-                row="  j"+inverse.at(cond)+row.substr(4);
-                out.resize(n-3);
-                if (n>=8 && out[n-5]=="  pop rax" && out[n-6]=="  mov rcx, 0" &&
-                    out[n-7]=="  push rax" && out[n-8].rfind("  mov rax, [rbp",0)==0) {
-                    string addr=out[n-8].substr(11);
-                    out.resize(n-8);
-                    out.push_back("  cmp qword ptr "+addr+", 0");
+                string target=row.substr(zero?5:6);
+                if (n>=4 && out[n-2]=="  movzx eax, al" && starts(out[n-3],"  set") && (out[n-4]=="  test rax, rax" ||
+                    starts(out[n-4],"  cmp rax, ") || starts(out[n-4],"  ucomis"))) {
+                    string cond=out[n-3].substr(5,out[n-3].size()-8);
+                    row="  j"+(zero?inverse.at(cond):cond)+" "+target;
+                    out.resize(n-3);
+                }
+                string left=loaded(2), test=out.back();
+                if (!left.empty() && !constant(left,a) && left.find("rsp")==string::npos) {
+                    bool memory=left[0]=='[';
+                    string right=test=="  test rax, rax"?memory?"0":"":starts(test,"  cmp rax, ")?test.substr(11):"rax";
+                    if (right.empty()) test="  test "+left+", "+left;
+                    else if (right.find("rax")==string::npos && !(memory && right[0]=='['))
+                        test=(memory?"  cmp qword ptr ":"  cmp ")+left+", "+right;
+                    if (test!=out.back()) {
+                        out.pop_back();
+                        out.back()=test;
+                    }
                 }
             }
             out.push_back(row);
-            dead=row=="  ret" || row.rfind("  jmp ",0)==0;
+            dead=row=="  ret" || starts(row,"  jmp ");
         }
-        ostringstream result;
-        for (auto& x:out) result<<x<<"\n";
-        return result.str();
+        return joined(out);
     }
 };
 
@@ -741,16 +877,23 @@ struct Arm64: Target {
     string end() override { return ""; }
     string peephole(string input) override {
         const string save="  str x0, [sp, #-16]!",restore="  ldr x0, [sp], #16";
+        vector<string> rows=threadConditions(split(input),{"  cmp x0, #0","  cset x0, ne"},"","  cbz x0, ","  cbnz x0, ");
         vector<string> out;
-        istringstream in(input);
-        string row;
+        // The small constant that a row at the end of out puts in a register.
+        auto small=[&](size_t back,const string& reg,long long& value) {
+            string start="  mov "+reg+", #";
+            return out.size()>=back && starts(out[out.size()-back],start) &&
+                constant(out[out.size()-back].substr(start.size()),value);
+        };
         bool dead=false;
-        while (getline(in,row)) {
+        for(size_t i=0;i<rows.size();++i) {
+            string row=rows[i];
             if (!row.empty() && row.back()==':') dead=false;
             if (dead) continue;
             size_t n=out.size();
+            long long a,b;
             // A value saved and restored at once only moves between registers.
-            if (n && out[n-1]==save && row.rfind("  ldr x",0)==0 && row.size()>13 &&
+            if (n && out[n-1]==save && starts(row,"  ldr x") && row.size()>13 &&
                 row.substr(row.size()-11)==", [sp], #16") {
                 string reg=row.substr(6,row.size()-17);
                 out.pop_back();
@@ -759,26 +902,49 @@ struct Arm64: Target {
             }
             // Load a constant or variable on the right directly into X1.
             else if (row==restore && n>=3 && out[n-1]=="  mov x1, x0" && out[n-3]==save &&
-                (out[n-2].rfind("  mov x0, #",0)==0 || out[n-2].rfind("  ldr x0, [x29",0)==0)) {
+                (starts(out[n-2],"  mov x0, #") || starts(out[n-2],"  ldr x0, [x29"))) {
                 string right=out[n-2];
                 right[7]='1';
                 out.resize(n-3);
                 row=right;
             }
+            // Only the last of two loads counts.
+            else if (small(1,"x0",a) && (starts(row,"  mov x0, #") || starts(row,"  ldr x0, [x29"))) out.pop_back();
+            else if (small(1,"x1",b)) {
+                bool add=row=="  add x0, x0, x1", subtract=row=="  sub x0, x0, x1";
+                if ((add || subtract || row=="  mul x0, x0, x1") && small(2,"x0",a) &&
+                    a<65536 && b<65536 && a>=(subtract?b:0) && (add?a+b:subtract?a-b:a*b)<65536) {
+                    out.resize(n-2);
+                    row="  mov x0, #"+to_string(add?a+b:subtract?a-b:a*b);
+                }
+                // X1 is not used again after these.
+                else if ((add || subtract || row=="  adds x0, x0, x1" || row=="  subs x0, x0, x1" || row=="  cmp x0, x1") &&
+                    b<4096) {
+                    out.pop_back();
+                    row=row.substr(0,row.size()-2)+"#"+to_string(b);
+                }
+                // Division by a constant other than 0 needs no checks. It is not -1.
+                else if (b && (starts(row,"  cbz x1, Lerr") || starts(row,"  cbnz x1, Lnum"))) {
+                    string end=row[4]=='z'?"Ldiv"+row.substr(14)+":":row.substr(11)+":";
+                    while(rows[i]!=end) ++i;
+                    continue;
+                }
+            }
             // A comparison immediately used as a condition can branch on flags.
-            else if (row.rfind("  cbz x0, Lend",0)==0 && n>=2 &&
-                out[n-1].rfind("  cset x0, ",0)==0 && out[n-2].rfind("  cmp ",0)==0) {
+            bool zero=starts(row,"  cbz x0, ");
+            n=out.size();
+            if ((zero || starts(row,"  cbnz x0, ")) && afterCondition(row.substr(zero?10:11)) && n>=2 &&
+                starts(out[n-1],"  cset x0, ") && (starts(out[n-2],"  cmp ") || starts(out[n-2],"  fcmp "))) {
                 static const map<string,string> inverse={{"gt","le"},{"ge","lt"},{"lt","ge"},{"le","gt"},{"eq","ne"},{"ne","eq"},
-                    {"hi","ls"},{"hs","lo"},{"lo","hs"},{"ls","hi"}};
-                row="  b."+inverse.at(out[n-1].substr(11))+row.substr(9);
+                    {"hi","ls"},{"hs","lo"},{"lo","hs"},{"ls","hi"},{"mi","pl"}};
+                string cond=out[n-1].substr(11);
+                row="  b."+(zero?inverse.at(cond):cond)+" "+row.substr(zero?10:11);
                 out.pop_back();
             }
             out.push_back(row);
-            dead=row=="  ret" || row.rfind("  b ",0)==0;
+            dead=row=="  ret" || starts(row,"  b ");
         }
-        ostringstream result;
-        for (auto& x:out) result<<x<<"\n";
-        return result.str();
+        return joined(out);
     }
 };
 

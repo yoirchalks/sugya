@@ -1209,6 +1209,9 @@ as others would, and accepts it only if:
 - `test.sugya` succeeds, within 10 seconds of processor time
 - no invisible characters make the code look different from what it does
 
+The registry is public, and shows the name and email address of the author of the commit
+that you publish.
+
 If the registry does not let you write to it, `publish` shows the line to propose.
 
 ## 9. Use the launcher

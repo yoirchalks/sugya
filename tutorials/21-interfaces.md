@@ -373,4 +373,4 @@ For a finished program that uses this lesson, see
 
 ---
 
-Previous: [Inheritance](20-inheritance.md) | [All lessons](README.md)
+Previous: [Inheritance](20-inheritance.md) | [All lessons](README.md) | Next: [Types of numbers](22-number-types.md)

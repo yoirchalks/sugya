@@ -676,6 +676,70 @@ Value *sugya_math_complex_add(Value *a,Value *b){return complex_operation(a,b,'+
 Value *sugya_math_complex_subtract(Value *a,Value *b){return complex_operation(a,b,'-');}
 Value *sugya_math_complex_multiply(Value *a,Value *b){return complex_operation(a,b,'*');}
 Value *sugya_math_complex_divide(Value *a,Value *b){return complex_operation(a,b,'/');}
+// An angle is in degrees. Whole degrees use sine, whose main values are exact.
+Value *sugya_math_complex_polar(long long size,long long angle) {
+    double length=double_value(size),degrees=fmod(double_value(angle),360);
+    if(degrees==trunc(degrees)) {
+        long long whole=(long long)degrees;
+        return complex_value(length*sine(whole+90),length*sine(whole));
+    }
+    double radians=degrees*3.14159265358979323846/180;
+    return complex_value(length*cos(radians),length*sin(radians));
+}
+Value *sugya_math_complex_conjugate(Value *value) {
+    double real=double_value(value->fields[0]),imaginary=double_value(value->fields[1]);
+    sugya_release(value);
+    return complex_value(real,-imaginary);
+}
+long long sugya_math_complex_magnitude(Value *value) {
+    double real=double_value(value->fields[0]),imaginary=double_value(value->fields[1]);
+    sugya_release(value);
+    return double_bits(hypot(real,imaginary));
+}
+// From -180 to 180.
+long long sugya_math_complex_angle(Value *value) {
+    double real=double_value(value->fields[0]),imaginary=double_value(value->fields[1]);
+    sugya_release(value);
+    // Adding 0 turns -0 into 0, which would give -180 instead of 180.
+    return double_bits(atan2(imaginary+0.0,real+0.0)*180/3.14159265358979323846);
+}
+long long sugya_math_complex_equal(Value *a,Value *b) {
+    int equal=double_value(a->fields[0])==double_value(b->fields[0]) &&
+              double_value(a->fields[1])==double_value(b->fields[1]);
+    sugya_release(a);
+    sugya_release(b);
+    return equal;
+}
+// Repeated squaring, so that whole parts give whole results.
+Value *sugya_math_complex_power(Value *base,long long exponent) {
+    Value *result=complex_value(1,0);
+    for(unsigned long long left=magnitude(exponent);left;) {
+        if(left&1) result=complex_operation(result,sugya_retain(base),'*');
+        left>>=1;
+        if(left) base=complex_operation(sugya_retain(base),base,'*');
+    }
+    sugya_release(base);
+    return exponent<0?complex_operation(complex_value(1,0),result,'/'):result;
+}
+// The root whose real part is not negative.
+Value *sugya_math_complex_root(Value *value) {
+    double real=double_value(value->fields[0]),imaginary=double_value(value->fields[1]);
+    sugya_release(value);
+    if(real==0 && imaginary==0) return complex_value(0,0);
+    double part=sqrt(fabs(real)/2+hypot(real,imaginary)/2),other=fabs(imaginary)/(2*part);
+    if(real>=0) return complex_value(part,imaginary<0?-other:other);
+    return complex_value(other,imaginary<0?-part:part);
+}
+// For example 3+4i. A part that is -0 is written as 0.
+Value *sugya_math_complex_text(Value *value) {
+    double real=double_value(value->fields[0])+0.0,imaginary=double_value(value->fields[1])+0.0;
+    char first[32],second[32],text[72];
+    sugya_release(value);
+    write_number(first,sizeof first,double_bits(real),NUM_DOUBLE);
+    write_number(second,sizeof second,double_bits(imaginary),NUM_DOUBLE);
+    snprintf(text,sizeof text,"%s%s%si",first,second[0]=='-'?"":"+",second);
+    return sugya_copy(text);
+}
 
 void sugya_print(Value *v){utf8_console();puts(data(v));sugya_release(v);}
 

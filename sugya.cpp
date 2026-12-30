@@ -895,11 +895,15 @@ struct Compiler {
     bool known(const Type& t) {
         Type base=element(t);
         return numeric(base) || base==textual || classes.count(base) ||
-            interfaces.count(base) || imported.count(base) || base==complex;
+            interfaces.count(base) || imported.count(base) || isComplex(base);
+    }
+    // Complex numbers belong to חושבנא. Only its functions calculate with them.
+    bool isComplex(const Type& t) {
+        return t==complex && imported.count(mathematics) && !classes.count(t) && !interfaces.count(t);
     }
     // Objects and arrays cannot be printed or joined.
     void plain(const Type& t,string error) {
-        if(!numeric(t) && t!=textual) throw runtime_error(error+t);
+        if(!numeric(t) && t!=textual && !isComplex(t)) throw runtime_error(error+t);
     }
     Type typeName() {
         string name=next();
@@ -1370,8 +1374,13 @@ struct Compiler {
             {"מוחלט",{{{"absolute",{integer},integer}}}},
             {"מזער",{{{"minimum",{integer,integer},integer}}}},
             {"מרב",{{{"maximum",{integer,integer},integer}}}},
-            {"חזקה",{{{"power",{integer,integer},integer}}}},
-            {"שורש",{{{"root",{integer},integer}}}},
+            {"מקוטב",{{{"complex_polar",{doubleFloating,doubleFloating},complex}}}},
+            {"צמוד",{{{"complex_conjugate",{complex},complex}}}},
+            {"גודל",{{{"complex_magnitude",{complex},doubleFloating}}}},
+            {"זווית",{{{"complex_angle",{complex},doubleFloating}}}},
+            {"שוים",{{{"complex_equal",{complex,complex},integer}}}},
+            {"חזקה",{{{"power",{integer,integer},integer}},{{"complex_power",{complex,integer},complex}}}},
+            {"שורש",{{{"root",{integer},integer}},{{"complex_root",{complex},complex}}}},
             {"לוג",{{{"logarithm",{integer,integer},integer}}}},
             {"מחלק",{{{"divisor",{integer,integer},integer}}}},
             {"כפולה",{{{"multiple",{integer,integer},integer}}}},
@@ -1856,6 +1865,12 @@ struct Compiler {
     }
     // sugya_join writes signed integers itself. Other numbers become text first.
     void joinable(Type& type) {
+        if(isComplex(type)) {
+            target.resultArgument();
+            target.runtime("sugya_math_complex_text");
+            type=textual;
+            return;
+        }
         if(!numeric(type) || Target::isSigned(numericKind(type))) return;
         target.numericCall("sugya_numeric_text",numericKind(type));
         type=textual;
@@ -1874,6 +1889,7 @@ struct Compiler {
             expect("שמע"); expect("(");
             Type type=expr();
             plain(type,"אין להדפיס ");
+            if(isComplex(type)) joinable(type);
             if (type==textual) {
                 target.resultArgument();
                 target.runtime("sugya_print");
@@ -2092,7 +2108,7 @@ struct Compiler {
             if(take("תנאי")) {
                 if(nesting || !owner.empty() || !current.empty() || !contract.empty()) throw runtime_error("תנאי בתוך בלוק");
                 contract=identifier();
-                if(contract==integer || contract==textual || imported.count(contract)) throw runtime_error("שם לא חוקי");
+                if(contract==integer || contract==textual || imported.count(contract) || (contract==complex && imported.count(mathematics))) throw runtime_error("שם לא חוקי");
                 if(shapes.erase(contract)) classes.erase(contract);
                 if(classes.count(contract) || interfaces.count(contract) || functions.count(contract)) throw runtime_error("שם כפול");
                 if(!peek().empty()) throw runtime_error("חתימה לא חוקית");
@@ -2106,7 +2122,7 @@ struct Compiler {
             if(take("מינא")) {
                 if(nesting || !owner.empty() || !current.empty()) throw runtime_error("מינא בתוך בלוק");
                 owner=identifier();
-                if(owner==integer || owner==textual || imported.count(owner)) throw runtime_error("שם לא חוקי");
+                if(owner==integer || owner==textual || imported.count(owner) || (owner==complex && imported.count(mathematics))) throw runtime_error("שם לא חוקי");
                 if(shapes.erase(owner)) classes.erase(owner);
                 if(classes.count(owner) || interfaces.count(owner) || functions.count(owner)) throw runtime_error("שם כפול");
                 auto& fields=classes[owner];

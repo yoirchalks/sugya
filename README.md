@@ -244,6 +244,9 @@ operand if it fits. Otherwise the result has the wider type, in this order: `כ�
 cannot meet a `טבעי`, even in a comparison. Assigning to a whole number drops the
 fraction. A position in an array or text must be a whole number.
 
+See [examples/22-number-types.sugya](examples/22-number-types.sugya) and
+[tutorial 22](tutorials/22-number-types.md).
+
 ### Text
 
 Text uses double quotes:
@@ -330,7 +333,7 @@ Read a signed integer with `בעי()`:
 תא שמע(חושבנא.אקראי(1, 6))
 ```
 
-Sugya has only integers, so each constant is a function that multiplies its
+These functions work with integers, so each constant is a function that multiplies its
 argument. Pass a larger number for more digits: `חושבנא.אוילר(1000)` is 2718.
 
 | Constant | Meaning |
@@ -363,6 +366,41 @@ program with an error. The random numbers are not suitable for passwords or othe
 secrets. Sine and cosine use the exact π.
 
 See [examples/math.sugya](examples/math.sugya) and [tutorial 18](tutorials/18-math.md).
+
+### Complex numbers
+
+&lrm;`חושבנא.מרוכב(3, 4)` is the complex number 3+4i. Its parts are `כפול`, and its type
+is `מרוכב`, for parameters, results, fields and arrays:
+
+```text
+לשנא דארמית
+אייתי חושבנא
+יהא ז ליהוי חושבנא.שורש(חושבנא.מרוכב(בציר 4, 0))
+תא שמע(ז)
+```
+
+This prints `0+2i`. All calculations go through `חושבנא`: operators
+do not accept complex numbers, and the type `מרוכב` exists only in a program that
+imports it. `תא שמע` and `צרף` can write them.
+
+| Function | Result |
+|---|---|
+| `חושבנא.מרוכב(אמיתי, דמיוני)` | a complex number from its two parts |
+| `חושבנא.מקוטב(גודל, זווית)` | a complex number from its size and angle |
+| `חושבנא.אמיתי(ז)`, `חושבנא.דמיוני(ז)` | real or imaginary part |
+| `חושבנא.גודל(ז)`, `חושבנא.זווית(ז)` | size, and angle from -180 to 180 |
+| `חושבנא.חיבור(א, ב)`, `חושבנא.חיסור(א, ב)` | sum or difference |
+| `חושבנא.כפל(א, ב)`, `חושבנא.חילוק(א, ב)` | product or quotient |
+| `חושבנא.צמוד(ז)` | conjugate |
+| `חושבנא.חזקה(ז, מעריך)` | power with an integer exponent |
+| `חושבנא.שורש(ז)` | square root, with a real part that is not negative |
+| `חושבנא.שוים(א, ב)` | 1 if both parts are equal, otherwise 0 |
+
+Angles are in degrees. Dividing by zero stops the program. A program that imports
+`חושבנא` cannot name a class `מרוכב`.
+
+See [examples/23-complex.sugya](examples/23-complex.sugya) and
+[tutorial 23](tutorials/23-complex.md).
 
 ### Windows and components
 

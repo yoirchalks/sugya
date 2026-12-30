@@ -234,6 +234,11 @@ check_package() {
         printf 'require %s %s\n' "$1" "$2" > "$dir/manifest"
         apply_manifest > /dev/null
         cd "$root/sugya_packages/$1"
+        # Not every system tells README.md from readme.md, so compare the listed name.
+        [ -n "$(find . -maxdepth 1 -type f -name README.md)" ] ||
+            fail "$1 has no README.md, which explains to people how to use it"
+        grep -qF "\"@$1" README.md ||
+            fail "The README.md of $1 needs an example that imports it: אייתי \"@$1\""
         find . -type f -name '*.sugya' > "$dir/files"
         # These make text look different from what the compiler reads.
         hidden=$(printf '\342\200[\213-\215\252-\256]|\342\201[\246-\251]')
@@ -378,6 +383,7 @@ case $command in
         for arg; do
             is_path "$arg" && name=$(field package "$arg/sugya.package") || name=${arg%%@*}
             echo "Import it with: אייתי \"@$name\""
+            [ ! -f "$root/sugya_packages/$name/README.md" ] || echo "How to use it: $root/sugya_packages/$name/README.md"
         done;;
     remove)
         for name; do

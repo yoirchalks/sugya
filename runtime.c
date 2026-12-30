@@ -837,11 +837,21 @@ static long long scale(long long a,long long b,long long c,long long kind) {
     int negative=(a<0)^(b<0)^(c<0);
     low=(cross<<32)|(low&0xffffffff);
     if(high>=d) return sugya_numeric_overflow(kind);
+    // From here on, high is the remainder.
     unsigned long long quotient=0;
-    for(int i=63;i>=0;--i) {
-        unsigned long long carry=high>>63;
-        high=high<<1|(low>>i&1);
-        if(carry || high>=d) { high-=d; quotient|=1ULL<<i; }
+    if(!high) { quotient=low/d; high=low%d; }
+    else {
+#ifdef __SIZEOF_INT128__
+        unsigned __int128 product=(unsigned __int128)high<<64|low;
+        quotient=(unsigned long long)(product/d);
+        high=low-quotient*d;
+#else
+        for(int i=63;i>=0;--i) {
+            unsigned long long carry=high>>63;
+            high=high<<1|(low>>i&1);
+            if(carry || high>=d) { high-=d; quotient|=1ULL<<i; }
+        }
+#endif
     }
     unsigned long long limit=(unsigned long long)LLONG_MAX+(unsigned long long)negative;
     if(quotient>limit || (high>=d-high && quotient++==limit)) return sugya_numeric_overflow(kind);

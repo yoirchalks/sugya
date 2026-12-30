@@ -453,6 +453,35 @@ Angles are in degrees. Dividing by zero stops the program. A program that import
 See [examples/23-complex.sugya](examples/23-complex.sugya) and
 [tutorial 23](tutorials/23-complex.md).
 
+### Waves in a signal
+
+Two functions of `חושבנא` calculate the fast Fourier transform (FFT), which finds the
+waves that a list of samples is made of:
+
+| Function | Result |
+|---|---|
+| `חושבנא.תדרים(דגימות)` | the waves in a `סדרא` of `מנינא`, `כפול` or `מרוכב` |
+| `חושבנא.דגימות(תדרים)` | the samples again, from a `סדרא מרוכב` of waves |
+
+```text
+לשנא דארמית
+אייתי חושבנא
+יהא ת ליהוי חושבנא.תדרים([1, 2, 3, 4])
+תא שמע(ת[1])
+תא שמע(חושבנא.דגימות(ת)[1])
+```
+
+This prints `-2+2i` and `2+0i`. Both return a new `סדרא מרוכב` of the same length, and
+leave the one they receive unchanged. Place `נ` is the wave that turns `נ` full circles
+over all the samples. `תדרים` does not divide its results, and `דגימות` divides by the
+number of samples.
+
+Every length works, and a power of two is the fastest. The results are `כפול`, so a value
+that should be 0 may be a tiny fraction.
+
+See [examples/24-fft.sugya](examples/24-fft.sugya) and
+[tutorial 24](tutorials/24-fft.md).
+
 ### Windows and components
 
 &lrm;`כוותא` is a built-in object that opens a window. Import it at the top of the

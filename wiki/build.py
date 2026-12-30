@@ -18,7 +18,7 @@ PAGES = {
     'Language-Basics': [(README, [
         'Understand the basic language', 'Variables', 'Constants', 'Integers', 'Types of numbers', 'Text', 'Printing', 'Comments'])],
     'Input-and-Files': [(README, ['Input', 'Files'])],
-    'Mathematics': [(README, ['Mathematics', 'Complex numbers'])],
+    'Mathematics': [(README, ['Mathematics', 'Complex numbers', 'Waves in a signal'])],
     'Windows-and-Graphics': [(README, ['Windows and components', 'Shapes', 'Events'])],
     'Conditions-and-Loops': [(README, ['Conditions and loops'])],
     'Functions': [(README, ['Functions'])],

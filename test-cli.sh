@@ -140,7 +140,11 @@ release() {
 }
 package מילים
 printf 'מהלך מילתא ברכה()\n    הדר "אחד"\nהדרן\n' > מילים/main.sugya
+git -C מילים config user.name Author
+git -C מילים config user.email public@example.com
 release מילים 1.0.0
+# The registry shows the author of the package, and not the address in the Git settings.
+same 'Author public@example.com Author public@example.com' git -C registry.git log -1 --format='%an %ae %cn %ce' main
 printf 'מהלך מילתא ברכה()\n    הדר "שנים"\nהדרן\n' > מילים/main.sugya
 release מילים 1.10.0
 printf 'מהלך מילתא ברכה()\n    הדר "שלוש"\nהדרן\n' > מילים/main.sugya

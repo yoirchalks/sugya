@@ -10,6 +10,7 @@ home=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 tab=$(printf '\t')
 # Set when running inside a Git hook, and would point Git at the wrong repository.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 export GIT_TERMINAL_PROMPT=0
 
 fail() { echo "$*" >&2; exit 1; }
@@ -439,7 +440,11 @@ case $command in
         echo "$entry" >> "$entries"
         check_package "$name" "$version"
         git -C "$dir/registry" add packages
-        git -C "$dir/registry" commit -q -m "Add $name $version"
+        # The registry is public. The author of the published commit is already known to
+        # everyone, but the address that Git is set to use elsewhere may be private.
+        person=$(git -C "$root" log -1 --format=%an) address=$(git -C "$root" log -1 --format=%ae)
+        git -C "$dir/registry" -c user.name="$person" -c user.email="$address" -c user.useConfigOnly=true \
+            commit -q -m "Add $name $version"
         if fetching -C "$dir/registry" push -q origin HEAD 2> "$dir/error"; then
             echo "Published $name $version"
         else

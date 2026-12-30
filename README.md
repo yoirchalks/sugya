@@ -373,6 +373,30 @@ Text is read and written exactly as it is, so add `"\n"` where a line should end
 
 See [examples/files.sugya](examples/files.sugya).
 
+### Network
+
+&lrm;`אייתי רשתא` imports functions for text over HTTP and HTTPS:
+
+| Function | Result |
+|---|---|
+| `רשתא.קרא(כתובת)` | the text at an address |
+| `רשתא.שלח(כתובת, מילתא)` | sends text to an address with POST, and gives the answer |
+| `רשתא.קיים(כתובת)` | whether there is something at the address |
+
+If there is no answer, or it is an error such as 404, `קרא` and `שלח` stop the program,
+so ask `קיים` first. An answer can have up to 64 MB of text. Start addresses with
+`https://`: anyone on the way can read and change what goes over `http://`.
+
+[examples/registry.sugya](examples/registry.sugya) lists the versions of a package in the
+Sugya registry:
+
+```sh
+./sugya run examples/registry.sugya -- words
+```
+
+This works on macOS, and on Linux with `libcurl4-openssl-dev` and `pkg-config`, but not yet
+on Windows.
+
 ### Mathematics
 
 &lrm;`אייתי חושבנא`, at the top of the file, imports mathematical functions:
@@ -1087,6 +1111,106 @@ error in an imported file names it: `קשיא בקובץ library/words.sugya ב�
 
 See [examples/import.sugya](examples/import.sugya).
 
+### Packages
+
+A package is Sugya code that others can use. Packages need Git, and the commands
+work on macOS and Linux. In the folder of your project:
+
+```sh
+sugya search
+sugya add words
+```
+
+Then import it by name, from any file of the project:
+
+```text
+אייתי "@words"
+```
+
+This reads `main.sugya` of the package. `אייתי "@words/more/lists.sugya"` reads
+another file of it. As with every import, two files cannot declare the same name, so
+two packages that declare the same name cannot be used together.
+
+| Command | Purpose |
+|---|---|
+| `init [name]` | create `sugya.package`; `add` also does this if there is none |
+| `add name`, `add name@1.2.0` | add the newest version, or the given one |
+| `add ../words` | use a folder on this computer, with every change you make to it |
+| `remove name` | remove a package |
+| `install` | install everything that `sugya.package` lists |
+| `update [name]` | use newer versions with the same first number |
+| `search [text]` | list the packages of the registry |
+| `versions name` | list the versions of a package, old and new |
+| `bump major`, `bump minor`, `bump bug` | raise the version of your own package |
+| `publish` | check your package, and add it to the registry |
+
+`sugya.package` lists what the project needs:
+
+```text
+package shop
+version 0.1.0
+require words 1.2.0
+```
+
+A package may need others. If several ask for the same package, the highest version
+that was asked for is used. Versions with different first numbers do not fit together.
+
+Old versions stay in the registry. `sugya versions words` lists them, and
+`sugya add words@1.0.0` goes back to one.
+
+Keep `sugya.package` and `sugya.lock` in version control. The lock file records the
+exact commit of every package, so that everyone gets the same code. The packages
+themselves go to `sugya_packages`, which Git ignores.
+
+#### Permissions
+
+A package cannot use your files or the world around the program unless you allow it. If
+one asks for this, `add`, `install` and `update` stop and show what it asks for. Use the
+same command with `--allow` to accept:
+
+```sh
+sugya add notes --allow
+```
+
+This writes a line to `sugya.package`, and the compiler refuses what is not listed there:
+
+```text
+allow notes files
+```
+
+| Permission | Allows |
+|---|---|
+| `files` | `כתבא`: read, write and delete any file that you can |
+| `network` | `רשתא`: send and receive anything over the internet |
+| `world` | `עלמא`: environment variables, arguments, input, and ending the program |
+
+Permissions limit harm, but not mistakes: a package can still give wrong results or never
+finish. Allow only what you trust.
+
+#### Publish a package
+
+A package is a public Git repository with `main.sugya` and `sugya.package` in its top
+folder. `main.sugya` contains only declarations, like every imported file.
+
+1. Write `test.sugya`, a program that imports `"main.sugya"` and stops with an error, for
+   example with `עלמא.סיים(1)`, if something is wrong.
+2. If the package or its test needs permissions, list them in `sugya.package`:
+   `uses files network world`.
+3. For a new version, run `sugya bump`: `bug` for a correction (1.2.3 to 1.2.4), `minor`
+   for an addition (1.3.0), and `major` for a change that can break programs (2.0.0).
+4. Commit and push.
+5. Run `sugya publish`.
+
+A published version never changes, and stays available. `publish` downloads the package
+as others would, and accepts it only if:
+
+- every `.sugya` file compiles
+- it uses only the permissions that it lists
+- `test.sugya` succeeds, within 10 seconds of processor time
+- no invisible characters make the code look different from what it does
+
+If the registry does not let you write to it, `publish` shows the line to propose.
+
 ## 9. Use the launcher
 
 ```sh
@@ -1100,6 +1224,7 @@ See [examples/import.sugya](examples/import.sugya).
 | `asm file.sugya` | print the generated assembly |
 | `check file.sugya...` | report errors in one or more files without running them |
 | `new file.sugya` | create a starter program |
+| `init`, `add`, `remove`, `install`, `update`, `search`, `versions`, `bump`, `publish` | manage [packages](#packages) |
 | `help`, `version` | show help or the version |
 
 `sugya.cmd` on Windows currently supports only `run`, `build`, `asm` and `-O`.
@@ -1283,11 +1408,14 @@ and final frees.
 | `runtime.c` | Allocation, reference counting, text, arrays, mathematics, files, input, and printing |
 | `window.c`, `window.h` | The `כוותא` window: components, layout and input |
 | `window_mac.m`, `window_linux.c`, `window_windows.cpp` | Drawing and events on each system |
+| `network.c` | The `רשתא` module, with libcurl |
 | `sugya` | Command-line interface for macOS and Linux |
+| `package.sh` | Package manager, run by `sugya` |
 | `sugya.cmd` | Native Windows launcher using `cl` and `ml64` |
 | `test.sh` | Regression test suite |
 | `test-cli.sh` | Tests for the `sugya` command |
 | `test-window.sh` | Tests for windows |
+| `test-network.sh` | Tests for the network, with a server on this computer |
 | `examples/` | Runnable language examples |
 | `tutorials/` | Lessons, each with questions and solutions |
 | `vscode-sugya/` | VS Code language extension |

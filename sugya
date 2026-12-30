@@ -26,7 +26,10 @@ Packages:
   install               Install what sugya.package lists
   update [NAME...]      Use newer versions with the same first number
   search [TEXT]         List the packages of the registry
-  publish               Add this package to the registry
+  versions NAME         List the versions of a package, for add NAME@VERSION
+  bump major|minor|bug  Raise the version of this package before publishing it
+  publish               Check this package, and add it to the registry
+  --allow               Let packages use the files, network or world that they ask for
 
 "sugya file.sugya" is short for "sugya run file.sugya".
 
@@ -57,7 +60,7 @@ home=$(CDPATH= cd "$(dirname "$self")" && pwd -P)
 [ "$#" -gt 0 ] || misuse "Expected a command"
 case $1 in
     run|build|asm|check|new) mode=$1; shift;;
-    init|add|remove|install|update|search|publish) exec sh "$home/package.sh" "$@";;
+    init|add|remove|install|update|search|versions|bump|publish|verify) exec sh "$home/package.sh" "$@";;
     help|-h|--help) show_help; exit;;
     version|-V|--version) echo "sugya $version"; exit;;
     *.sugya) mode=run;;
@@ -153,6 +156,9 @@ link() {
             object window_mac.m -arch "$arch" -fobjc-arc
             set -- "$@" "$object" -framework Cocoa -framework QuartzCore
         fi
+        if grep -q sugya_net_ "$dir/out.s"; then
+            object network.c -arch "$arch"; set -- "$@" "$object" -lcurl
+        fi
         cc -arch "$arch" "$@"
         return
     fi
@@ -165,6 +171,14 @@ link() {
         object window_linux.c $(pkg-config --cflags gtk+-3.0)
         # shellcheck disable=SC2046
         set -- "$@" "$object" $(pkg-config --libs gtk+-3.0)
+    fi
+    if grep -q sugya_net_ "$dir/out.s"; then
+        pkg-config --exists libcurl 2>/dev/null ||
+            fail "The network needs libcurl and pkg-config. On Debian or Ubuntu: sudo apt install libcurl4-openssl-dev pkg-config"
+        # shellcheck disable=SC2046
+        object network.c $(pkg-config --cflags libcurl)
+        # shellcheck disable=SC2046
+        set -- "$@" "$object" $(pkg-config --libs libcurl)
     fi
     cc "$@" -lm
 }

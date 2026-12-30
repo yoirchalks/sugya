@@ -1122,9 +1122,9 @@ struct Compiler {
     const Type nothing="ליכא"; // the type of ליכא itself, which fits any דילמא
     // Built-in objects, whose names exist only in a file that imports them. There
     // is one of each, so the value itself is empty.
-    const Type window="כוותא", events="אירועים", mathematics="חושבנא", world="עלמא", files="כתבא";
+    const Type window="כוותא", events="אירועים", mathematics="חושבנא", world="עלמא", files="כתבא", network="רשתא";
     bool importable(const string& name) {
-        return name==window || name==events || name==mathematics || name==world || name==files;
+        return name==window || name==events || name==mathematics || name==world || name==files || name==network;
     }
     set<Type> imported;
     // Built-in classes that come with the window. A program may define its own
@@ -1874,11 +1874,17 @@ struct Compiler {
             {"קיים",{{{"exists",{textual},integer}}}},
             {"מחק",{{{"remove",{textual},integer}}}}
         };
+        const Forms networkForms={
+            {"קרא",{{{"get",{textual},textual}}}},
+            {"שלח",{{{"post",{textual,textual},textual}}}},
+            {"קיים",{{{"exists",{textual},integer}}}}
+        };
         const Forms& methods=module==mathematics?mathForms:module==events?eventForms:
-            module==world?worldForms:module==files?fileForms:windowForms;
+            module==world?worldForms:module==files?fileForms:module==network?networkForms:windowForms;
         const string family=module==mathematics?"sugya_math_":module==world?"sugya_world_":
-            module==files?"sugya_file_":"sugya_window_";
+            module==files?"sugya_file_":module==network?"sugya_net_":"sugya_window_";
         if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+module+"."+name);
+        permit(module);
         vector<Type> args;
         if(!take(")")) {
             do {
@@ -2704,27 +2710,63 @@ struct Compiler {
     static bool importsFile(const vector<string>& row) {
         return row.size()>1 && row[0]=="אייתי" && row[1][0]=='"';
     }
+    // The installed package that a file belongs to, and the project that installed it.
+    // For a file of the project itself, there is no name.
+    struct Package { filesystem::path project; string name; };
+    static Package packageOf(const filesystem::path& file) {
+        Package result;
+        bool found=false;
+        for(const auto& part:filesystem::absolute(file).lexically_normal()) {
+            if(found) { result.name=part.u8string(); return result; }
+            if(part=="sugya_packages") found=true;
+            else result.project/=part;
+        }
+        result.project=result.project.parent_path();
+        return result;
+    }
     // "@NAME" is main.sugya of an installed package, and "@NAME/FILE" another file of it.
     static filesystem::path importedPath(const filesystem::path& from,const string& name) {
-        if(name[0]!='@') return (from.parent_path()/filesystem::u8path(name)).lexically_normal();
-        const filesystem::path installed="sugya_packages";
-        size_t slash=name.find('/');
-        string package=name.substr(1,slash==string::npos?slash:slash-1);
-        if(package.empty() || package[0]=='.') throw runtime_error("שם חבילה לא חוקי "+name);
-        // Look in the folders above. A package uses the packages of the project that
-        // installed it, so start from that project.
-        filesystem::path folder;
-        for(const auto& part:filesystem::absolute(from).lexically_normal().parent_path()) {
-            if(part==installed) break;
-            folder/=part;
+        const Package importer=packageOf(from);
+        filesystem::path result, inside; // where a file of a package has to be
+        if(name[0]!='@') {
+            result=(from.parent_path()/filesystem::u8path(name)).lexically_normal();
+            if(!importer.name.empty()) inside=importer.project/"sugya_packages"/filesystem::u8path(importer.name);
+        } else {
+            size_t slash=name.find('/');
+            string package=name.substr(1,slash==string::npos?slash:slash-1);
+            if(package.empty() || package[0]=='.') throw runtime_error("שם חבילה לא חוקי "+name);
+            // Look in the folders above. A package uses the packages of its project.
+            for(auto folder=importer.project;;folder=folder.parent_path()) {
+                inside=folder/"sugya_packages"/filesystem::u8path(package);
+                if(filesystem::is_directory(inside)) break;
+                if(folder==folder.parent_path()) throw runtime_error("חבילה "+package+" לא מותקנת. להתקנה: sugya install");
+            }
+            result=(inside/filesystem::u8path(slash==string::npos?"main.sugya":name.substr(slash+1))).lexically_normal();
         }
-        for(;;folder=folder.parent_path()) {
-            auto found=folder/installed/filesystem::u8path(package);
-            if(filesystem::is_directory(found))
-                return (found/filesystem::u8path(slash==string::npos?"main.sugya":name.substr(slash+1))).lexically_normal();
-            if(folder==folder.parent_path()) break;
+        // Outside its folder, a file would no longer count as part of the package, and
+        // permit() would not hold it back.
+        if(!inside.empty()) {
+            auto path=filesystem::absolute(result).lexically_normal();
+            auto ends=mismatch(inside.begin(),inside.end(),path.begin(),path.end());
+            if(ends.first!=inside.end()) throw runtime_error("חבילה לא יכולה לייבא קובץ שמחוץ לה: "+name);
         }
-        throw runtime_error("חבילה "+package+" לא מותקנת. להתקנה: sugya install");
+        return result;
+    }
+    // What reaches outside the program is closed to a package, unless sugya.package of
+    // the project has a line for it: allow NAME files network world
+    void permit(const Type& module) {
+        const string permission=module==files?"files":module==world?"world":module==network?"network":"";
+        if(permission.empty()) return;
+        const Package package=packageOf(sources[sourceOf(line)].path);
+        if(package.name.empty()) return;
+        ifstream manifest(package.project/"sugya.package");
+        string row, word;
+        while(getline(manifest,row)) {
+            istringstream words(row);
+            if(!(words>>word) || word!="allow" || !(words>>word) || word!=package.name) continue;
+            while(words>>word) if(word==permission) return;
+        }
+        throw runtime_error("לחבילה "+package.name+" אין רשות להשתמש ב"+module+". לאישור: sugya install --allow");
     }
     // Read a file into rows, after the rows of the files that it imports. Each file
     // is read once, even if several others import it.
@@ -2810,6 +2852,7 @@ struct Compiler {
                 next();
                 string name=identifier();
                 if(!importable(name)) throw runtime_error("אין מה לייבא בשם "+name);
+                if(name==network && dynamic_cast<WindowsX86*>(&target)) throw runtime_error(name+" עדיין לא נתמך ב-Windows");
                 if(!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
                 if(!top) throw runtime_error("אייתי צריך להיות בראש הקובץ");
                 // A file imported earlier may have used the name.

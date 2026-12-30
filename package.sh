@@ -35,7 +35,7 @@ requirements() {
     [ -f "$2" ] || return 0
     tr -d '\r' < "$2" | while read -r word name value rest || [ -n "$word" ]; do
         case $word in
-            ''|'#'*|package|version) continue;;
+            ''|'#'*|package|version|uses|allow) continue;;
             require) ;;
             *) fail "Unknown word in the sugya.package of $3: $word";;
         esac
@@ -95,7 +95,7 @@ download() {
     {
         fetching -C "$folder" fetch -q --depth 1 -- "$url" "$commit" 2>/dev/null ||
         fetching -C "$folder" fetch -q -- "$url" '+refs/heads/*:refs/remotes/all/*' '+refs/tags/*:refs/tags/*'
-    } && fetching -C "$folder" checkout -q --detach "$commit" -- || fail "Cannot download $1 $2 from $url"
+    } && fetching -C "$folder" checkout -q --detach "$commit" -- || fail "Cannot download $1 $2 from $url. Is the commit pushed, and the repository public?"
     rm -rf "$folder/.git" "$folder/.sugya-commit"
     [ -f "$folder/main.sugya" ] && [ -f "$folder/sugya.package" ] ||
         fail "$1 $2 has no main.sugya or sugya.package"
@@ -188,22 +188,85 @@ require() {
         END { if(v!="" && !done) print "require", n, v }' "$dir/manifest" > "$dir/edited"
     mv "$dir/edited" "$dir/manifest"
 }
+# Replace the allow lines of the new manifest by what the chosen packages use. What was
+# not allowed before needs --allow.
+permissions() {
+    : > "$dir/allow"; : > "$dir/asked"
+    while IFS=$tab read -r name value url commit folder by <&3; do
+        [ -f "$folder/sugya.package" ] || continue
+        uses=$(tr -d '\r' < "$folder/sugya.package" | awk '$1=="uses" { for(i=2;i<=NF;i++) if(!seen[$i]++) printf " %s", $i }')
+        [ -n "$uses" ] || continue
+        # shellcheck disable=SC2086 # one word for each permission
+        for use in $uses; do
+            case $use in
+                files) about='read, write and delete your files';;
+                network) about='send and receive anything over the internet';;
+                world) about='read environment variables, arguments and input, and end the program';;
+                *) fail "$name uses something unknown: $use";;
+            esac
+            [ -n "$(awk -v n="$name" -v u="$use" '$1=="allow" && $2==n { for(i=3;i<=NF;i++) if($i==u) print 1 }' "$dir/manifest")" ] ||
+                echo "  $name: $use ($about)" >> "$dir/asked"
+        done
+        echo "allow $name$uses" >> "$dir/allow"
+    done 3< "$dir/chosen"
+    if [ -s "$dir/asked" ] && [ -z "$allow" ]; then
+        { echo "These packages ask for permission to:"; cat "$dir/asked"; } >&2
+        fail "Nothing was changed. If you trust them, use the same command with --allow."
+    fi
+    { awk '$1!="allow"' "$dir/manifest"; cat "$dir/allow"; } > "$dir/edited"
+    mv "$dir/edited" "$dir/manifest"
+}
 apply_manifest() {
     resolve "$dir/manifest"
+    permissions
     install_chosen
-    cat "$dir/manifest" > "$root/sugya.package"
+    cmp -s "$dir/manifest" "$root/sugya.package" || cat "$dir/manifest" > "$root/sugya.package"
+}
+
+# Check a version that the downloaded registry lists, in a project of its own, just as
+# others will get it. It may use only what it declares.
+check_package() {
+    echo "Checking $1 $2" >&2
+    (
+        root=$dir/check-$1-$2 allow=1
+        mkdir "$root"
+        printf 'require %s %s\n' "$1" "$2" > "$dir/manifest"
+        apply_manifest > /dev/null
+        cd "$root/sugya_packages/$1"
+        find . -type f -name '*.sugya' > "$dir/files"
+        # These make text look different from what the compiler reads.
+        hidden=$(printf '\342\200[\213-\215\252-\256]|\342\201[\246-\251]')
+        while IFS= read -r file <&3; do
+            ! LC_ALL=C grep -Enq "$hidden" "$file" || fail "$1 has invisible characters that can hide code: $file"
+            "$home/sugya" check "$file" > /dev/null </dev/null ||
+                fail "$1 $2 does not compile. To use files, the network or the world, its sugya.package needs a line: uses files network world"
+        done 3< "$dir/files"
+        [ -f test.sugya ] || fail "$1 has no test.sugya, a program that tests the package"
+        "$home/sugya" build test.sugya -o "$dir/test" -f > /dev/null
+        status=0
+        (ulimit -t 10; exec "$dir/test") > "$dir/output" 2>&1 < /dev/null || status=$?
+        [ "$status" = 0 ] || { tail -n 20 "$dir/output" >&2; fail "test.sugya of $1 $2 failed with status $status. It may use 10 seconds of processor time."; }
+    )
 }
 
 command=$1; shift
-for arg; do
+allow=''
+left=$#
+while [ "$left" -gt 0 ]; do
+    arg=$1; shift; left=$((left-1))
     case $arg in
         -h|--help) exec "$home/sugya" help;;
+        --allow)
+            case $command in add|remove|install|update) allow=1;; *) misuse "$arg does not apply to $command";; esac;;
         -*) misuse "Unknown option: $arg";;
+        *) set -- "$@" "$arg";;
     esac
 done
 case $command in
     add|remove) [ "$#" -gt 0 ] || misuse "Expected a package";;
-    init|search) [ "$#" -le 1 ] || misuse "Too many arguments";;
+    init|search|verify) [ "$#" -le 1 ] || misuse "Too many arguments";;
+    versions) [ "$#" -eq 1 ] || misuse "Expected one package";;
+    bump) case $#:${1:-} in 1:major|1:minor|1:bug) ;; *) misuse "Expected major, minor or bug";; esac;;
     install|publish) [ "$#" -eq 0 ] || misuse "$command takes no arguments";;
 esac
 command -v git >/dev/null 2>&1 || fail "Packages need git"
@@ -229,6 +292,44 @@ if [ "$command" = search ]; then
     exit
 fi
 
+if [ "$command" = versions ]; then
+    check_name "$1"
+    load_registry
+    latest "$1"
+    versions "$1" | sort -t. -k1,1n -k2,2n -k3,3n
+    exit
+fi
+
+# For a pull request to the registry: check what it adds since another commit. It runs
+# in the checkout of the registry, whoever wrote the lines and however.
+if [ "$command" = verify ]; then
+    base=$(git merge-base "${1:-origin/main}" HEAD) || fail "Cannot compare with ${1:-origin/main}"
+    git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD > "$dir/changed"
+    if ! grep -q '^"\{0,1\}packages/' "$dir/changed"; then echo "No packages changed"; exit; fi
+    fetching clone -q -- "file://$(git rev-parse --show-toplevel)" "$dir/registry"
+    while IFS= read -r path <&3; do
+        case $path in packages/*) ;; *) fail "Change packages and other files separately: $path";; esac
+        name=${path#packages/}
+        check_name "$name"
+        case $(git ls-tree HEAD -- ":/$path") in '100644 '*) ;; *) fail "$path was removed, or is not a plain file";; esac
+        git show "HEAD:$path" > "$dir/new"
+        git show "$base:$path" > "$dir/old" 2>/dev/null || : > "$dir/old"
+        size=$(($(wc -c < "$dir/old")))
+        [ "$size" = 0 ] || head -c "$size" "$dir/new" | cmp -s - "$dir/old" || fail "$path: published lines cannot change"
+        tail -c "+$((size+1))" "$dir/new" > "$dir/lines"
+        [ -z "$(tail -c 1 "$dir/new")" ] || fail "$path must end with a new line"
+        owner=$(awk '{ print $2; exit }' "$dir/new")
+        while read -r version url commit rest <&4; do
+            is_version "$version" && [ -n "$commit" ] && [ -z "$rest" ] || fail "$path has a line that is not VERSION URL COMMIT"
+            [ "$url" = "$owner" ] || fail "The name $name belongs to $owner"
+            [ "$(versions "$name" | grep -cxF "$version")" = 1 ] || fail "$name $version is listed twice"
+            check_package "$name" "$version"
+        done 4< "$dir/lines"
+    done 3< "$dir/changed"
+    echo "Every new version passed"
+    exit
+fi
+
 # The project is the closest folder above that has a manifest.
 root=$(pwd -P)
 while [ ! -f "$root/sugya.package" ] && [ "$root" != / ]; do root=$(dirname "$root"); done
@@ -239,7 +340,17 @@ if [ ! -f "$root/sugya.package" ]; then
 else tr -d '\r' < "$root/sugya.package" > "$dir/manifest"; fi
 
 case $command in
-    install) resolve "$dir/manifest"; install_chosen;;
+    install) apply_manifest;;
+    bump)
+        old=$(field version "$dir/manifest")
+        is_version "$old" || fail "sugya.package needs a version such as 1.0.0"
+        new=$(echo "$old" | awk -F . -v part="$1" '{
+            if(part=="major") print $1+1 ".0.0"
+            else if(part=="minor") print $1 "." $2+1 ".0"
+            else print $1 "." $2 "." $3+1 }')
+        is_version "$new" || fail "The version cannot go beyond $old"
+        awk -v new="$new" '$1=="version" && !done { print "version", new; done=1; next } { print }' "$dir/manifest" > "$root/sugya.package"
+        echo "$old -> $new";;
     add)
         for arg; do
             if is_path "$arg"; then
@@ -323,17 +434,10 @@ case $command in
             owner=$(awk 'NF==3 { print $2 }' "$entries" | tail -n 1)
             [ "$owner" = "$url" ] || fail "The name $name belongs to $owner"
         fi
-        # Try the package as others will get it: downloaded, with what it needs.
-        printf 'require %s %s\n' "$name" "$version" > "$dir/try"
         mkdir -p "$dir/registry/packages"
         entry="$version $url $commit"
         echo "$entry" >> "$entries"
-        project=$root
-        root=$dir/project
-        mkdir "$root"
-        (resolve "$dir/try"; install_chosen) > /dev/null || fail "Not published. Is the last commit pushed, and the repository public?"
-        "$home/sugya" check "$root/sugya_packages/$name/main.sugya" > /dev/null || fail "Not published, because of this error"
-        root=$project
+        check_package "$name" "$version"
         git -C "$dir/registry" add packages
         git -C "$dir/registry" commit -q -m "Add $name $version"
         if fetching -C "$dir/registry" push -q origin HEAD 2> "$dir/error"; then
@@ -342,7 +446,7 @@ case $command in
             cat "$dir/error" >&2
             page=${registry%.git}
             branch=$(git -C "$dir/registry" symbolic-ref --short HEAD)
-            { echo; echo "You cannot write to the registry, so propose this line for packages/$name:"
+            { echo; echo "The registry accepts this only as a pull request. The line for packages/$name:"
               echo "  $entry"
               case $page in https://github.com/*)
                   if [ -n "$(git -C "$dir/registry" ls-tree HEAD~1 "packages/$name" 2>/dev/null)" ]; then

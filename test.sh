@@ -30,6 +30,8 @@ link() {
             fi
             cc -arch "$1" "$2" "$d/runtime-$1.o" "$d/window-$1.o" "$d/window_mac-$1.o" \
                 -framework Cocoa -framework QuartzCore -o "$3"
+        elif grep -q sugya_net_ "$2"; then
+            cc -arch "$1" "$2" "$d/runtime-$1.o" network.c -lcurl -o "$3"
         else cc -arch "$1" "$2" "$d/runtime-$1.o" -o "$3"; fi
     else
         [ -f "$d/runtime.o" ] || cc -O2 -ffp-contract=off -c runtime.c -o "$d/runtime.o"
@@ -2031,5 +2033,8 @@ if [ "$(uname -s)" = Darwin ]; then
         link $other "$d/other.s" "$d/other"
     done
 fi
+printf 'אייתי רשתא\nתא שמע(רשתא.קיים("https://example.com"))\n' > "$d/check"
+if "$d/sugya" "$d/check" --platform windows --arch x86_64 >/dev/null 2>"$d/error"; then exit 1; fi
+grep -q 'רשתא עדיין לא נתמך' "$d/error"
 if "$d/sugya" examples/hello.sugya --arch vax >/dev/null 2>&1; then exit 1; fi
 echo "Passed $platform $arch ${OPT:-default}"

@@ -177,6 +177,65 @@ struct Target {
         return i<rows.size() && (starts(rows[i],"  # line") || starts(rows[i],"  // line") ||
             starts(rows[i],"  jmp Lloop") || starts(rows[i],"  b Lloop"));
     }
+    // Keep the most used variables of each function in registers that calls preserve.
+    // The slot of such a variable, on the frame, holds what the register had before.
+    // A function starts at the row enter. A slot is written as open, its offset and ].
+    // frame starts the row that makes room for the slots, and leave is the row that
+    // gives it back. move joins the two operands of a load or a store.
+    struct Slots { string enter, frame, leave, open; vector<string> registers; };
+    static bool slotAt(const string& row,const string& open,size_t& at,string& offset) {
+        at=row.find(open);
+        if(at==string::npos) return false;
+        size_t end=row.find(']',at);
+        offset=row.substr(at+open.size(),end-at-open.size());
+        return true;
+    }
+    template<class Rewrite,class Save,class Restore>
+    static vector<string> allocateRegisters(const vector<string>& rows,const Slots& slots,
+            Rewrite rewrite,Save save,Restore restore) {
+        vector<string> out;
+        size_t at;
+        string offset;
+        for(size_t start=0;start<rows.size();) {
+            size_t end=start+1;
+            while(end<rows.size() && rows[end]!=slots.enter) ++end;
+            // A use in a loop counts for more, and in a loop inside it for more again.
+            map<string,size_t> last;
+            for(size_t i=start;i<end;++i) {
+                size_t loop=rows[i].find(" Lloop");
+                if(loop!=string::npos) last[rows[i].substr(loop+1)+":"]=i;
+            }
+            vector<size_t> ends;
+            map<string,long long> uses;
+            for(size_t i=start;i<end;++i) {
+                while(!ends.empty() && ends.back()<i) ends.pop_back();
+                if(last.count(rows[i])) ends.push_back(last[rows[i]]);
+                if(slotAt(rows[i],slots.open,at,offset)) uses[offset]+=1LL<<(3*min<size_t>(ends.size(),6));
+            }
+            vector<pair<long long,string>> order;
+            // Saving and restoring the register costs two uses.
+            for(auto& use:uses) if(use.second>=8) order.push_back({-use.second,use.first});
+            sort(order.begin(),order.end());
+            if(order.size()>slots.registers.size()) order.resize(slots.registers.size());
+            map<string,string> chosen;
+            for(size_t i=0;i<order.size();++i) chosen[order[i].second]=slots.registers[i];
+            bool saved=false;
+            for(size_t i=start;i<end;++i) {
+                if(rows[i]==slots.leave)
+                    for(auto& item:chosen) out.push_back(restore(item.second,slots.open+item.first+"]"));
+                string row=rows[i];
+                if(slotAt(row,slots.open,at,offset) && chosen.count(offset))
+                    row=rewrite(row,slots.open+offset+"]",chosen[offset]);
+                out.push_back(row);
+                if(!saved && starts(rows[i],slots.frame)) {
+                    saved=true;
+                    for(auto& item:chosen) out.push_back(save(item.second,slots.open+item.first+"]"));
+                }
+            }
+            start=end;
+        }
+        return out;
+    }
     // Whether the result is not used at a label: Lend and Lthen follow a condition.
     static bool afterCondition(const string& label) { return starts(label,"Lend") || starts(label,"Lthen"); }
     // ובהדי and או jump to a label with the value of the condition so far. When the
@@ -415,9 +474,20 @@ struct X86: Target {
         if(constant(text,value)) return value>=-2147483647-1 && value<=2147483647;
         return text.find("rsp")==string::npos && (text[0]=='[' || (text[0]=='r' && text!="rax" && text!="rcx"));
     }
+    // Registers for variables. Windows preserves these too, but was not tested.
+    virtual vector<string> variableRegisters() { return {"rbx","r12","r13","r14","r15"}; }
+    static bool variableRegister(const string& name) {
+        return name=="rbx" || name=="r12" || name=="r13" || name=="r14" || name=="r15";
+    }
+    vector<string> withRegisters(const vector<string>& rows) {
+        return allocateRegisters(rows,{"  push rbp","  sub rsp, ","  leave","[rbp - ",variableRegisters()},
+            [](string row,const string& slot,const string& reg) { return row.replace(row.find(slot),slot.size(),reg); },
+            [](const string& reg,const string& slot) { return "  mov "+slot+", "+reg; },
+            [](const string& reg,const string& slot) { return "  mov "+reg+", "+slot; });
+    }
     string peephole(string input) override {
         const string load="  mov rax, ";
-        vector<string> rows=threadConditions(split(input),{"  test rax, rax","  setne al","  movzx eax, al"},
+        vector<string> rows=threadConditions(withRegisters(split(input)),{"  test rax, rax","  setne al","  movzx eax, al"},
             "  test rax, rax","  jz ","  jnz ");
         vector<string> out;
         // The operand that a row at the end of out puts in RAX, or nothing.
@@ -506,6 +576,25 @@ struct X86: Target {
                     }
                 }
             }
+            // Calculate in the register of a variable. The result is not used after
+            // the statement, or after the round of a loop.
+            size_t comma=row.find(", rax");
+            if (starts(row,"  mov r") && comma!=string::npos && comma+5==row.size() &&
+                variableRegister(row.substr(6,comma-6)) && finished(rows,i+1)) {
+                string reg=row.substr(6,comma-6);
+                if (!loaded(1).empty()) {
+                    row="  mov "+reg+", "+loaded(1);
+                    out.pop_back();
+                } else if (loaded(2)==reg) {
+                    string last=out.back();
+                    size_t space=last.find(" rax, ");
+                    if ((starts(last,"  add ") || starts(last,"  sub ") || starts(last,"  imul ")) &&
+                        space!=string::npos && last.find("rax",space+5)==string::npos) {
+                        row=last.replace(space+1,3,reg);
+                        out.resize(out.size()-2);
+                    }
+                }
+            }
             out.push_back(row);
             dead=row=="  ret" || starts(row,"  jmp ");
         }
@@ -518,6 +607,7 @@ struct X86: Target {
 // This target emits MASM syntax for ml64 and the MSVC linker.
 struct WindowsX86: X86 {
     int callReserve=0, callArguments=0;
+    vector<string> variableRegisters() override { return {}; }
     set<string> moduleCalls; // functions of imported modules
     string symbol(string name) override {
         for(string family:{"sugya_window_","sugya_math_","sugya_world_","sugya_file_","sugya_map_"})
@@ -877,13 +967,30 @@ struct Arm64: Target {
     string end() override { return ""; }
     string peephole(string input) override {
         const string save="  str x0, [sp, #-16]!",restore="  ldr x0, [sp], #16";
-        vector<string> rows=threadConditions(split(input),{"  cmp x0, #0","  cset x0, ne"},"","  cbz x0, ","  cbnz x0, ");
+        const vector<string> registers={"x19","x20","x21","x22","x23","x24"};
+        // A load or a store becomes a move, written with the target first.
+        auto move=[](string row,const string& slot,const string& reg) {
+            string other=row.substr(6,row.find(',')-6);
+            return starts(row,"  ldr ")?"  mov "+other+", "+reg:starts(row,"  str ")?"  mov "+reg+", "+other:
+                row.replace(row.find(slot),slot.size(),reg);
+        };
+        auto held=[&](const string& name) { return std::count(registers.begin(),registers.end(),name)>0; };
+        vector<string> rows=threadConditions(allocateRegisters(split(input),
+                {"  stp x29, x30, [sp, #-16]!","  sub sp, sp, ","  mov sp, x29","[x29, #-",registers},move,
+                [](const string& reg,const string& slot) { return "  str "+reg+", "+slot; },
+                [](const string& reg,const string& slot) { return "  ldr "+reg+", "+slot; }),{"  cmp x0, #0","  cset x0, ne"},"","  cbz x0, ","  cbnz x0, ");
         vector<string> out;
         // The small constant that a row at the end of out puts in a register.
         auto small=[&](size_t back,const string& reg,long long& value) {
             string start="  mov "+reg+", #";
             return out.size()>=back && starts(out[out.size()-back],start) &&
                 constant(out[out.size()-back].substr(start.size()),value);
+        };
+        // The register of a variable that a row at the end of out puts in another one.
+        auto copied=[&](size_t back,const string& reg) {
+            string start="  mov "+reg+", ";
+            string from=out.size()>=back && starts(out[out.size()-back],start)?out[out.size()-back].substr(start.size()):"";
+            return held(from)?from:"";
         };
         bool dead=false;
         for(size_t i=0;i<rows.size();++i) {
@@ -902,7 +1009,7 @@ struct Arm64: Target {
             }
             // Load a constant or variable on the right directly into X1.
             else if (row==restore && n>=3 && out[n-1]=="  mov x1, x0" && out[n-3]==save &&
-                (starts(out[n-2],"  mov x0, #") || starts(out[n-2],"  ldr x0, [x29"))) {
+                (starts(out[n-2],"  mov x0, #") || starts(out[n-2],"  ldr x0, [x29") || !copied(2,"x0").empty())) {
                 string right=out[n-2];
                 right[7]='1';
                 out.resize(n-3);
@@ -930,7 +1037,28 @@ struct Arm64: Target {
                     continue;
                 }
             }
-            // A comparison immediately used as a condition can branch on flags.
+            else if (!copied(1,"x1").empty() && (row=="  add x0, x0, x1" || row=="  sub x0, x0, x1" ||
+                row=="  mul x0, x0, x1" || row=="  adds x0, x0, x1" || row=="  subs x0, x0, x1" || row=="  cmp x0, x1")) {
+                row=row.substr(0,row.size()-2)+copied(1,"x1");
+                out.pop_back();
+            }
+            // Calculate in the register of a variable. The result is not used after
+            // the statement, or after the round of a loop.
+            size_t comma=row.find(", x0");
+            if (starts(row,"  mov x") && comma!=string::npos && comma+4==row.size() &&
+                held(row.substr(6,comma-6)) && finished(rows,i+1)) {
+                string reg=row.substr(6,comma-6), last=out.empty()?"":out.back();
+                if (small(1,"x0",a) || !copied(1,"x0").empty()) {
+                    row="  mov "+reg+", "+last.substr(10);
+                    out.pop_back();
+                } else if (copied(2,"x0")==reg && (starts(last,"  add x0, x0, ") || starts(last,"  sub x0, x0, ") ||
+                    starts(last,"  mul x0, x0, ")) && last.substr(14)!="x0") {
+                    row=last.substr(0,6)+reg+", "+reg+", "+last.substr(14);
+                    out.resize(out.size()-2);
+                }
+            }
+            // A comparison immediately used as a condition can branch on flags, and
+            // then its left operand can stay where it is.
             bool zero=starts(row,"  cbz x0, ");
             n=out.size();
             if ((zero || starts(row,"  cbnz x0, ")) && afterCondition(row.substr(zero?10:11)) && n>=2 &&
@@ -939,6 +1067,15 @@ struct Arm64: Target {
                     {"hi","ls"},{"hs","lo"},{"lo","hs"},{"ls","hi"},{"mi","pl"}};
                 string cond=out[n-1].substr(11);
                 row="  b."+(zero?inverse.at(cond):cond)+" "+row.substr(zero?10:11);
+                out.pop_back();
+                string left=copied(2,"x0");
+                if (!left.empty() && starts(out.back(),"  cmp x0, ")) {
+                    string right=out.back().substr(10);
+                    out.pop_back();
+                    out.back()="  cmp "+left+", "+right;
+                }
+            } else if ((zero || starts(row,"  cbnz x0, ")) && afterCondition(row.substr(zero?10:11)) && !copied(1,"x0").empty()) {
+                row=(zero?"  cbz ":"  cbnz ")+copied(1,"x0")+row.substr(zero?8:9);
                 out.pop_back();
             }
             out.push_back(row);

@@ -281,6 +281,15 @@ source file must never reach the assembly except as numbers.
 added since that commit, by default `origin/main`. It is meant for pull requests to the
 registry, because not every line has to come from `publish`.
 
+The registry keeps the code of each version as the tag `NAME/VERSION`, at the commit
+that its line names, so that it stays when the author removes it. `publish` pushes the
+tag together with the line, atomically. `sugya archive`, in a checkout of the registry,
+creates the tags of lines that have none, such as those merged from pull requests, and
+refuses a tag that names another commit. `download()` fetches the tag from the registry
+first, and uses it only if it is the commit from the registry or the lock file; otherwise
+it downloads from the author. A shallow clone of the registry, as `load_registry()`
+makes, does not download the tags.
+
 `importedPath()` in the compiler finds `"@NAME"` in the closest `sugya_packages` folder
 above the file. A package uses the packages of the project that installed it.
 

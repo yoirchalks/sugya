@@ -92,11 +92,19 @@ download() {
     [ ! -d "$folder" ] || return 0
     mkdir -p "$folder"
     git -C "$folder" init -q
-    # Some servers give only branches and tags.
-    {
-        fetching -C "$folder" fetch -q --depth 1 -- "$url" "$commit" 2>/dev/null ||
-        fetching -C "$folder" fetch -q -- "$url" '+refs/heads/*:refs/remotes/all/*' '+refs/tags/*:refs/tags/*'
-    } && fetching -C "$folder" checkout -q --detach "$commit" -- || fail "Cannot download $1 $2 from $url. Is the commit pushed, and the repository public?"
+    # The registry keeps a copy of each version, as the tag NAME/VERSION, so that it stays
+    # when its author removes it. Versions without one come from the author. The commit
+    # names its content, so a copy that is another commit is not used.
+    if fetching -C "$folder" fetch -q --depth 1 -- "$registry" "+refs/tags/$1/$2:refs/tags/copy" 2>/dev/null &&
+        [ "$(git -C "$folder" rev-parse -q --verify 'refs/tags/copy^{commit}')" = "$commit" ]; then :
+    else
+        # Some servers give only branches and tags.
+        {
+            fetching -C "$folder" fetch -q --depth 1 -- "$url" "$commit" 2>/dev/null ||
+            fetching -C "$folder" fetch -q -- "$url" '+refs/heads/*:refs/remotes/all/*' '+refs/tags/*:refs/tags/*'
+        } || fail "Cannot download $1 $2 from $url. Is the commit pushed, and the repository public?"
+    fi
+    fetching -C "$folder" checkout -q --detach "$commit" -- || fail "Cannot download $1 $2 from $url. Is the commit pushed, and the repository public?"
     rm -rf "$folder/.git" "$folder/.sugya-commit"
     [ -f "$folder/main.sugya" ] && [ -f "$folder/sugya.package" ] ||
         fail "$1 $2 has no main.sugya or sugya.package"
@@ -273,7 +281,7 @@ case $command in
     init|search|verify) [ "$#" -le 1 ] || misuse "Too many arguments";;
     versions) [ "$#" -eq 1 ] || misuse "Expected one package";;
     bump) case $#:${1:-} in 1:major|1:minor|1:bug) ;; *) misuse "Expected major, minor or bug";; esac;;
-    install|publish) [ "$#" -eq 0 ] || misuse "$command takes no arguments";;
+    install|publish|archive) [ "$#" -eq 0 ] || misuse "$command takes no arguments";;
 esac
 command -v git >/dev/null 2>&1 || fail "Packages need git"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/sugya.XXXXXXXX")
@@ -333,6 +341,60 @@ if [ "$command" = verify ]; then
         done 4< "$dir/lines"
     done 3< "$dir/changed"
     echo "Every new version passed"
+    exit
+fi
+
+# For maintainers of the registry, in a checkout of it: keep a copy of every listed
+# version that has none, as the tag NAME/VERSION. Run it after merging a pull request.
+if [ "$command" = archive ]; then
+    top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -d "$top/packages" ] ||
+        fail "Run this in a checkout of the registry"
+    cd "$top"
+    git ls-remote -q --tags origin > "$dir/tags" 2> "$dir/error" || { cat "$dir/error" >&2; fail "Cannot read the tags of origin"; }
+    : > "$dir/new"
+    # A version that cannot be kept does not hold up the others.
+    missed=''
+    skip() { echo "$*" >&2; missed=1; }
+    for file in packages/*; do
+        [ -f "$file" ] || continue
+        name=${file#packages/}
+        check_name "$name"
+        while read -r version url commit rest <&3; do
+            [ -n "$commit" ] && [ -z "$rest" ] || continue
+            is_version "$version" || { skip "$file has a wrong version: $version"; continue; }
+            printf '%s\n' "$commit" | LC_ALL=C grep -Eqx '[0-9a-f]{40}' || { skip "$name $version does not have a full commit: $commit"; continue; }
+            tag=refs/tags/$name/$version
+            kept=$(awk -v t="$tag" '$2==t { print $1; exit }' "$dir/tags")
+            if [ -n "$kept" ]; then
+                [ "$kept" = "$commit" ] || skip "The copy of $name $version is $kept, and not $commit"
+                continue
+            fi
+            case $registry in file://*|/*) ;; *)
+                case $url in https://*) ;; *) skip "$name $version does not have an https address: $url"; continue;; esac;;
+            esac
+            # Some servers give only branches and tags.
+            found=0
+            {
+                fetching fetch -q -- "$url" "$commit" 2>/dev/null ||
+                fetching fetch -q -- "$url" '+refs/heads/*:refs/archive/heads/*' '+refs/tags/*:refs/archive/tags/*'
+            } && git cat-file -e "$commit^{commit}" 2>/dev/null || found=1
+            git for-each-ref --format='%(refname)' refs/archive | while read -r ref; do git update-ref -d "$ref"; done
+            [ "$found" = 0 ] || { skip "Cannot download $name $version from $url"; continue; }
+            git show "$commit:sugya.package" 2>/dev/null | tr -d '\r' > "$dir/manifest"
+            [ "$(field package "$dir/manifest") $(field version "$dir/manifest")" = "$name $version" ] ||
+                { skip "The commit that the registry has for $name $version is of another package or version"; continue; }
+            git tag -f "$name/$version" "$commit" > /dev/null
+            echo "$tag" >> "$dir/new"
+        done 3< "$file"
+    done
+    if [ -s "$dir/new" ]; then
+        # shellcheck disable=SC2046 # one argument for each tag
+        git push -q origin $(cat "$dir/new") || fail "Cannot push the copies to origin"
+        sed 's|^refs/tags/\(.*\)/\(.*\)$|Kept a copy of \1 \2|' "$dir/new"
+    elif [ -z "$missed" ]; then
+        echo "Every version has a copy"
+    fi
+    [ -z "$missed" ] || fail "Some versions have no copy"
     exit
 fi
 
@@ -451,7 +513,10 @@ case $command in
         person=$(git -C "$root" log -1 --format=%an) address=$(git -C "$root" log -1 --format=%ae)
         git -C "$dir/registry" -c user.name="$person" -c user.email="$address" -c user.useConfigOnly=true \
             commit -q -m "Add $name $version"
-        if fetching -C "$dir/registry" push -q origin HEAD 2> "$dir/error"; then
+        # The registry keeps a copy of the code, which stays if the repository goes away.
+        fetching -C "$dir/registry" fetch -q -- "$root" HEAD
+        git -C "$dir/registry" tag "$name/$version" "$commit"
+        if fetching -C "$dir/registry" push -q --atomic origin HEAD "refs/tags/$name/$version" 2> "$dir/error"; then
             echo "Published $name $version"
         else
             cat "$dir/error" >&2
@@ -465,7 +530,8 @@ case $command in
                   else
                       echo "Open: $page/new/$branch?filename=packages/$name&value=$(printf '%s' "$entry" | sed 's/ /%20/g')%0A"
                   fi;;
-              esac; } >&2
+              esac
+              echo "After it is merged, the registry keeps a copy of the code when a maintainer runs: sugya archive"; } >&2
             exit 1
         fi;;
 esac

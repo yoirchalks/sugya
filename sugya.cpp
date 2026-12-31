@@ -809,6 +809,11 @@ struct WindowsX86: X86 {
             "EXTERN sugya_text_reverse:PROC\n"
             "EXTERN sugya_text_repeat:PROC\n"
             "EXTERN sugya_text_number:PROC\n"
+            "EXTERN sugya_text_fraction:PROC\n"
+            "EXTERN sugya_text_code:PROC\n"
+            "EXTERN sugya_text_code_at:PROC\n"
+            "EXTERN sugya_text_character:PROC\n"
+            "EXTERN sugya_character:PROC\n"
             "EXTERN sugya_text_split:PROC\n"
             "EXTERN sugya_text_join:PROC\n"+modules;
     }
@@ -1209,6 +1214,7 @@ struct Compiler {
     using Row=pair<int,vector<string>>; // a line number and its tokens
     struct Method { string runtime; vector<Type> args; Type returns; };
     const Type integer="מנינא", textual="מילתא";
+    const Type character="אות"; // a code point, which is not counted
     const Type complex="מרוכב";
     const Type signedInteger="שלם", unsignedInteger="טבעי", shortInteger="קצר",
         longInteger="ארוך", floating="צף", doubleFloating="כפול",
@@ -1332,7 +1338,10 @@ struct Compiler {
         number(type);
         if(type==floating || type==doubleFloating) target.floatTruth(type==doubleFloating);
     }
-    bool managed(const Type& t) { return !numeric(t); }
+    bool isCharacter(const Type& t) {
+        return t==character && !classes.count(t) && !interfaces.count(t);
+    }
+    bool managed(const Type& t) { return !numeric(t) && !isCharacter(t); }
     bool isArray(const Type& t) { return t.rfind(arrayPrefix,0)==0; }
     bool isMap(const Type& t) { return t.rfind(mapPrefix,0)==0; }
     Type keyType(const Type& map) {
@@ -1357,7 +1366,7 @@ struct Compiler {
     }
     bool known(const Type& t) {
         Type base=innermost(t);
-        return numeric(base) || base==textual || classes.count(base) ||
+        return numeric(base) || isCharacter(base) || base==textual || classes.count(base) ||
             interfaces.count(base) || imported.count(base) || isComplex(base);
     }
     // Complex numbers belong to חושבנא. Only its functions calculate with them.
@@ -1366,7 +1375,7 @@ struct Compiler {
     }
     // Objects and arrays cannot be printed or joined.
     void plain(const Type& t,string error) {
-        if(!numeric(t) && t!=textual && !isComplex(t))
+        if(!numeric(t) && t!=textual && !isComplex(t) && !isCharacter(t))
             throw runtime_error(error+t+(isPromise(t)?". האם חסר המתן?":""));
     }
     Type typeName() {
@@ -1375,7 +1384,7 @@ struct Compiler {
         if(name==promise && !ownPromise) return promisePrefix+typeName();
         if(name=="דילמא") {
             Type type=typeName();
-            if(numeric(type) || isComplex(type) || type==textual || type!=innermost(type) || imported.count(type))
+            if(numeric(type) || isComplex(type) || isCharacter(type) || type==textual || type!=innermost(type) || imported.count(type))
                 throw runtime_error("דילמא מתאים רק למינא או לתנאי, ולא ל"+type);
             return maybePrefix+type;
         }
@@ -1500,7 +1509,7 @@ struct Compiler {
             "release","copy","join","print","print_number","print_numeric","array_of","extend","length","count","add",
             "same","object","map_new","map_length","map_contains","map_find","map_set","map_remove","map_keys",
             "text_compare","text_length","text_find","text_contains","text_starts","text_ends","text_trim","text_reverse",
-            "text_split","text_join","numeric_text","set_field","catch","error_class","uncaught",
+            "text_split","text_join","text_character","numeric_text","set_field","catch","error_class","uncaught",
             "task_new","task_argument","task_receiver","task_start","task_sleep","task_all","task_finish"};
         size_t at=called.find("sugya_");
         if(at!=string::npos && safe.count(called.substr(at+6))) return "";
@@ -2225,6 +2234,8 @@ struct Compiler {
             {"הפוך",{"reverse",{},textual}},
             {"כפול",{"repeat",{integer},textual}},
             {"מספר",{"number",{},integer}},
+            {"שבר",{"fraction",{},doubleFloating}},
+            {"אות",{"code_at",{integer},character}},
             {"חלק",{"split",{textual},list}},
             {"חבר",{"join",{list},textual}}
         };
@@ -2780,6 +2791,10 @@ struct Compiler {
                     type=t;
                 }
                 owned=managed(type);
+            } else if (t==character && peek()=="(" && !named(t)) {
+                next();
+                type=characterOf();
+                call=true;
             } else if (t==promise && peek()=="." && !named(t)) {
                 next();
                 string name=identifier();
@@ -2851,6 +2866,11 @@ struct Compiler {
                 if(owned) { target.resultArgument(); target.runtime("sugya_release"); }
                 type=importedMethod(type,member);
                 owned=managed(type);
+                call=anyCall=true;
+            } else if(isCharacter(type) && take("(")) {
+                if(member!="קוד") throw runtime_error("פעולה לא מוכרת "+character+"."+member);
+                expect(")");
+                type=integer;
                 call=anyCall=true;
             } else if(shapes.count(type) && take("(")) {
                 if(!owned) retain();
@@ -2957,6 +2977,18 @@ struct Compiler {
                 type=integer;
                 continue;
             }
+            if (prec==3 && isCharacter(type)) {
+                next();
+                target.push();
+                if(!characterLiteral()) {
+                    Type right=expr(prec+1);
+                    if(!isCharacter(right)) throw runtime_error("אין להשוות "+character+" עם "+right);
+                }
+                target.popOperands();
+                target.numericBinary(NUM_INTEGER,op,to_string(++serial));
+                type=integer;
+                continue;
+            }
             number(type);
             next();
             if (prec<=2) {
@@ -2984,8 +3016,51 @@ struct Compiler {
             type=prec==3?integer:common;
         }
     }
+    // אות( has been read: a text of one character, or a code point.
+    Type characterOf() {
+        Type type=expr();
+        if(type==textual) {
+            target.resultArgument();
+            target.runtime("sugya_text_code");
+        } else {
+            number(type);
+            if(!integral(type)) throw runtime_error("ציפיתי למספר שלם וקיבלתי "+type);
+            convert(type,integer);
+            target.resultArgument();
+            target.runtime("sugya_character");
+        }
+        expect(")");
+        literal.clear();
+        return character;
+    }
+    // A text of one character written in the program, compared with an אות, is its
+    // code point.
+    bool characterLiteral() {
+        const string& t=peek();
+        if(t.empty() || t.front()!='"') return false;
+        string next=pos+1<tokens.size()?tokens[pos+1]:"";
+        if(next=="." || next=="[" || next=="צרף") return false;
+        string bytes=t.substr(1);
+        if(bytes.empty()) return false;
+        size_t n=1;
+        while(n<bytes.size() && ((unsigned char)bytes[n]&0xC0)==0x80) ++n;
+        if(n!=bytes.size()) return false;
+        long long code=(unsigned char)bytes[0];
+        int more=code>=0xF0?3:code>=0xE0?2:code>=0xC0?1:0;
+        if(more) code&=0x3F>>more;
+        for(size_t i=1;i<n;++i) code=code<<6|((unsigned char)bytes[i]&0x3F);
+        ++pos;
+        target.number(code);
+        return true;
+    }
     // sugya_join writes signed integers itself. Other numbers become text first.
     void joinable(Type& type) {
+        if(isCharacter(type)) {
+            target.resultArgument();
+            target.runtime("sugya_text_character");
+            type=textual;
+            return;
+        }
         if(isComplex(type)) {
             target.resultArgument();
             target.runtime("sugya_math_complex_text");
@@ -3014,7 +3089,7 @@ struct Compiler {
             expect("שמע"); expect("(");
             Type type=expr();
             plain(type,"אין להדפיס ");
-            if(isComplex(type)) joinable(type);
+            if(isComplex(type) || isCharacter(type)) joinable(type);
             if (type==textual) {
                 target.resultArgument();
                 target.runtime("sugya_print");

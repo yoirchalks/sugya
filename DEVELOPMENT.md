@@ -59,6 +59,7 @@ behavior is explicitly described elsewhere in this guide.
 | Arrays | ✅ | Built-in growable `סדרא` of any type. |
 | Nested arrays | ✅ | An array may hold arrays or maps, to any depth. |
 | Maps | ✅ | Built-in `מילון` from integers or text to any type. |
+| Characters | ✅ | `אות` holds a code point; `ש.אות(נ)`, `אות(...)` and `.קוד()`. |
 | Async functions | ✅ | `אדהכי` before `מהלך`, `המתן` and `הבטחה`, on one thread. |
 | Exceptions | ✅ | `נסי`, `תירוץ`, `לבסוף` and `קשיא`, also for errors of the runtime. |
 | Objects as function arguments | ✅ | Parameters may be typed as text or a class. |
@@ -467,6 +468,19 @@ function that consumes its text and array arguments, and an `EXTERN` line in
 `WindowsX86::header()`. Comparisons call `sugya_text_compare`.
 
 Text expressions own one reference. A join or print consumes its inputs.
+
+### Characters
+
+&lrm;`אות` is a code point in one 64-bit register or slot. `isCharacter()` is true for it
+unless a class or an interface has that name, and `managed()` is false for it, so it
+needs no reference counting. It is not `numeric()`, so arithmetic and conditions reject
+it. A comparison with another `אות` uses the integer instructions. When the other side
+is a text literal of one character, `characterLiteral()` emits its code point instead
+of the text. `joinable()` turns an `אות` into text with `sugya_text_character`, for `צרף`
+and printing.
+
+Only `sugya_character` and `sugya_text_code` make an `אות` from a number or text, and they
+reject what is not a code point of a character. `ש.אות(נ)` decodes the UTF-8 at a position.
 The compiler must preserve ownership rules when changing expression behavior.
 
 ### Objects

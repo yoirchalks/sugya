@@ -593,6 +593,105 @@ long long sugya_text_number(Value *v) {
     sugya_release(v);
     return n;
 }
+// A character, of the type אות, is its code point.
+static long long decode(const char *text) {
+    const unsigned char *s=(const unsigned char*)text;
+    long long code=*s;
+    int more=code>=0xF0?3:code>=0xE0?2:code>=0xC0?1:0;
+    if(more) code&=0x3F>>more;
+    for(int i=1;i<=more && s[i];++i) code=code<<6|(s[i]&0x3F);
+    return code;
+}
+// אות("א"): the character of a text of one character.
+long long sugya_text_code(Value *v) {
+    const char *s=data(v);
+    if(!*s || *next_character(s)) { LOSE(v); fail("אות צריך מילתא של אות אחת"); }
+    long long code=decode(s);
+    sugya_release(v);
+    return code;
+}
+// ש.אות(נ): the character at a position.
+long long sugya_text_code_at(Value *v,long long i) {
+    const char *s=data(v);
+    long long length=characters(s,s+strlen(s));
+    if(i<0 || i>=length) {
+        char message[128];
+        snprintf(message,sizeof message,"מקום %lld מחוץ למילתא שאורכה %lld",i,length);
+        LOSE(v);
+        fail(message);
+    }
+    while(i--) s=next_character(s);
+    long long code=decode(s);
+    sugya_release(v);
+    return code;
+}
+// אות(65): the character of a code point.
+long long sugya_character(long long code) {
+    if(code<=0 || code>0x10FFFF || (code>=0xD800 && code<=0xDFFF)) {
+        char message[96];
+        snprintf(message,sizeof message,"%lld אינו קוד של אות",code);
+        fail(message);
+    }
+    return code;
+}
+// The text of a character, to join or print it.
+Value *sugya_text_character(long long code) {
+    char s[4];
+    if(!code) return new_text("",0);
+    if(code<0 || code>0x10FFFF) code=0xFFFD;
+    size_t n=code<0x80?1:code<0x800?2:code<0x10000?3:4;
+    if(n==1) s[0]=(char)code;
+    else {
+        for(size_t i=n-1;i>0;--i,code>>=6) s[i]=(char)(0x80|(code&0x3F));
+        s[0]=(char)((0xF00>>n)|code);
+    }
+    return new_text(s,n);
+}
+// A decimal number as JSON writes it, with optional whitespace around it, and an
+// optional + before it. Unlike strtod alone, this does not depend on the locale and
+// accepts neither hexadecimal nor inf and nan.
+long long sugya_text_fraction(Value *v) {
+    const char *s=data(v);
+    while(isspace((unsigned char)*s)) ++s;
+    char digits[400];
+    size_t n=0;
+    const char *p=s;
+    int valid=1;
+    if(*p=='+' || *p=='-') { if(*p=='-') digits[n++]='-'; ++p; }
+    if(!isdigit((unsigned char)*p)) valid=0;
+    // Leading zeros are dropped, so that they cannot fill the buffer.
+    while(*p=='0' && isdigit((unsigned char)p[1])) ++p;
+    size_t whole=0;
+    while(isdigit((unsigned char)*p)) { if(n<sizeof digits-40) digits[n++]=*p; ++whole; ++p; }
+    if(*p=='.') {
+        ++p;
+        if(!isdigit((unsigned char)*p)) valid=0;
+        if(n<sizeof digits-40) digits[n++]='.';
+        while(isdigit((unsigned char)*p)) { if(n<sizeof digits-40) digits[n++]=*p; ++p; }
+    }
+    // Digits beyond the buffer change the result by less than its precision,
+    // but a whole part that was cut must keep its size.
+    long long scale=whole>sizeof digits-40?(long long)(whole-(sizeof digits-40)):0;
+    if(*p=='e' || *p=='E') {
+        ++p;
+        int negative=*p=='-';
+        if(*p=='+' || *p=='-') ++p;
+        if(!isdigit((unsigned char)*p)) valid=0;
+        long long e=0;
+        while(isdigit((unsigned char)*p)) { if(e<100000) e=e*10+(*p-'0'); ++p; }
+        scale+=negative?-e:e;
+    }
+    while(isspace((unsigned char)*p)) ++p;
+    if(!valid || *p) { LOSE(v); fail("המילתא אינה מספר"); }
+    snprintf(digits+n,40,"e%lld",scale);
+    // strtod reads the point of the locale, which the program never changes from C.
+    double value=strtod(digits,NULL);
+    if(isinf(value)) { LOSE(v); fail("המספר גדול מדי"); }
+    sugya_release(v);
+    long long bits;
+    memcpy(&bits,&value,sizeof bits);
+    return bits;
+}
 // A map is an object of three arrays: its keys and values, in the order in which
 // they were added, and a hash table. That table has a power of two places, each
 // holding 0 or one more than a position in the other two.

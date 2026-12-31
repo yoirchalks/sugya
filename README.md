@@ -281,6 +281,8 @@ returns a new value.
 | `ש.הפוך()` | characters in reverse order |
 | `ש.כפול(נ)` | `ש` repeated `נ` times |
 | `ש.מספר()` | the integer written in `ש` |
+| `ש.שבר()` | the number written in `ש`, as a `כפול`, such as `"-12.5e3"` |
+| `ש.אות(נ)` | the character at position `נ`, as an `אות` |
 | `ש.חלק(מפריד)` | split into a `סדרא מילתא`; `""` splits into characters |
 | `ש.חבר(סדרא)` | join a `סדרא מילתא`, with `ש` between the elements |
 
@@ -297,8 +299,40 @@ mark counts separately. A position outside the text, a negative repeat count, an
 empty `ישן`, or `מספר` on text that is not an integer stops the program with an
 error.
 
+&lrm;`שבר` reads a number as JSON writes it: digits, perhaps a point with digits after
+it, and perhaps an exponent after `e` or `E`. A sign and spaces around it are allowed.
+Text that is not such a number, or a number too large for a `כפול`, stops the program
+with an error. It does not depend on the language settings of the computer.
+
 See [examples/text.sugya](examples/text.sugya) and
 [examples/gematria.sugya](examples/gematria.sugya).
+
+### Characters
+
+&lrm;`אות` is the type of one character. Its value is the Unicode code point of the
+character, so it is not counted like text.
+
+| Expression | Result |
+|---|---|
+| `ש.אות(נ)` | the character at position `נ` of a text |
+| `אות("א")` | the character of a text of one character |
+| `אות(1488)` | the character of a code point |
+| `ת.קוד()` | the code point of a character, as a `מנינא` |
+
+```text
+יהא אות ת ליהוי "{\"שם\": 1}".אות(0)
+אי ת שוי "{" ובהדי ת.קוד() שוי 123 { תא שמע("פתיחה " צרף ת) }
+```
+
+Characters compare by code point with `שוי`, `שאני`, `טפי`, `זוטר` and their `או
+שוי` forms. The other side is a character, or a text of one character written in the
+program, after the character. `צרף` and `תא שמע` write the character as text.
+Characters have no arithmetic: use `קוד()` and `אות()` to calculate with code points.
+
+A code point that is 0, above 1114111, or in the range 55296 to 57343 that UTF-16
+keeps for surrogate pairs stops the program with an error, and so does a text of more
+or fewer than one character. Like the types of numbers, `אות` is not reserved, so a
+variable may still be named `אות`, and then hides it.
 
 ### Printing
 

@@ -10,6 +10,8 @@ typedef struct { size_t refs,mask; intptr_t fields[1]; } Value; // as in runtime
 extern void sugya_release(Value *v);
 extern Value *sugya_copy(const char *s);
 extern void sugya_fail(const char *message);
+extern void sugya_fail_text(Value *message);
+extern Value *sugya_message(const char *format,...);
 static const char *text_of(Value *v) { return (const char*)v->fields; }
 
 enum { LARGEST=64<<20, CONNECT_SECONDS=15, SILENT_SECONDS=30 };
@@ -86,9 +88,8 @@ const char *sugya_net_end(Request *r,CURLcode result) {
     }
     return NULL;
 }
-void sugya_net_failed(const char *url,const char *problem) {
-    fprintf(stderr,"קשיא: אין תשובה מן %s (%s)\n",url,problem);
-    exit(1);
+void *sugya_net_message(const char *url,const char *problem) {
+    return sugya_message("אין תשובה מן %s (%s)",url,problem);
 }
 static const char *request(Request *r,const char *url,const char *body,int only_ask) {
     fflush(stdout);
@@ -98,7 +99,13 @@ static const char *request(Request *r,const char *url,const char *body,int only_
 static Value *fetch(Value *url,Value *body) {
     Request r;
     const char *problem=request(&r,text_of(url),body?text_of(body):NULL,0);
-    if(problem) sugya_net_failed(text_of(url),problem);
+    if(problem) {
+        Value *message=sugya_net_message(text_of(url),problem);
+        free(r.answer.bytes);
+        sugya_release(url);
+        if(body) sugya_release(body);
+        sugya_fail_text(message);
+    }
     Value *result=sugya_copy(r.answer.bytes?r.answer.bytes:"");
     free(r.answer.bytes);
     sugya_release(url);

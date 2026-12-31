@@ -14,17 +14,20 @@ case $(uname -s) in
         export MSYS2_ARG_CONV_EXCL='*'
         cl -nologo -std:c++17 -utf-8 -EHsc "-Fo$d/sugya.obj" "-Fe$d/sugya.exe" sugya.cpp >&2
         for f in runtime window async; do cl -nologo -c -TC -W3 -utf-8 "-Fo$d/$f.obj" $f.c >&2; done
+        for f in runtime async; do cl -nologo -c -TC -W3 -utf-8 -DSUGYA_EXCEPTIONS "-Fo$d/$f-exceptions.obj" $f.c >&2; done
         cl -nologo -c -TC -W3 -utf-8 -DSUGYA_ASYNC "-Fo$d/window-async.obj" window.c >&2
         cl -nologo -c -std:c++17 -W3 -utf-8 -EHsc "-Fo$d/backend.obj" window_windows.cpp >&2;;
     Darwin)
         c++ -std=c++17 sugya.cpp -o "$d/sugya"
         for f in runtime window async; do cc -arch "$arch" -Wall -Wextra -Werror -c $f.c -o "$d/$f.o"; done
+        for f in runtime async; do cc -arch "$arch" -Wall -Wextra -Werror -DSUGYA_EXCEPTIONS -c $f.c -o "$d/$f-exceptions.o"; done
         cc -arch "$arch" -Wall -Wextra -Werror -DSUGYA_ASYNC -c window.c -o "$d/window-async.o"
         cc -arch "$arch" -Wall -fobjc-arc -c window_mac.m -o "$d/backend.o"
         libraries='-framework Cocoa -framework QuartzCore';;
     *)
         c++ -std=c++17 sugya.cpp -o "$d/sugya"
         for f in runtime window async; do cc -O1 -Wall -Wextra -Werror -c $f.c -o "$d/$f.o"; done
+        for f in runtime async; do cc -O1 -Wall -Wextra -Werror -DSUGYA_EXCEPTIONS -c $f.c -o "$d/$f-exceptions.o"; done
         cc -O1 -Wall -Wextra -Werror -DSUGYA_ASYNC -c window.c -o "$d/window-async.o"
         # shellcheck disable=SC2046
         cc -Wall -Wextra -c window_linux.c $(pkg-config --cflags gtk+-3.0) -o "$d/backend.o"
@@ -33,17 +36,18 @@ esac
 compile() { "$d/sugya" "$1" ${OPT:-} --platform $platform --arch "$arch"; }
 build() {
     compile "$1" > "$d/program.s"
-    window=window async=''
+    window=window async='' variant=''
+    ! grep -q sugya_land "$d/program.s" || variant=-exceptions
     ! grep -q sugya_task_ "$d/program.s" || { window=window-async; async=1; }
     if [ $platform = windows ]; then
         ml64 -nologo -c -Fo "$d/program.obj" "$d/program.s" >&2
-        cl -nologo "-Fe$d/program.exe" "$d/program.obj" "$d/runtime.obj" "$d/$window.obj" ${async:+"$d/async.obj"} "$d/backend.obj" \
+        cl -nologo "-Fe$d/program.exe" "$d/program.obj" "$d/runtime$variant.obj" "$d/$window.obj" ${async:+"$d/async$variant.obj"} "$d/backend.obj" \
             user32.lib gdi32.lib gdiplus.lib usp10.lib ole32.lib >&2
         return
     fi
     if [ "$(uname -s)" = Darwin ]; then set -- -arch "$arch"; else set --; fi
     # shellcheck disable=SC2086
-    cc "$@" "$d/program.s" "$d/runtime.o" "$d/$window.o" ${async:+"$d/async.o"} "$d/backend.o" $libraries -o "$d/program"
+    cc "$@" "$d/program.s" "$d/runtime$variant.o" "$d/$window.o" ${async:+"$d/async$variant.o"} "$d/backend.o" $libraries -o "$d/program"
 }
 # Run the last program with a script, and expect its output.
 expect() {
@@ -272,6 +276,35 @@ expect 'wait 1;wait 40;wait 5;wait 5;wait 5;wait 5' 'טוען
 נטען
 3'
 SUGYA_WINDOW_SCRIPT='wait 40;wait 5' SUGYA_TRACE=1 "$d/program" 2>"$d/error" >/dev/null
+test "$(grep -c '^new' "$d/error")" = "$(grep -c 'refs=0' "$d/error")"
+
+# Errors that are caught, also in tasks, do not close the window.
+program <<'END2'
+אדהכי מהלך טען() {
+    נסי {
+        המתן הבטחה.השהה(5)
+        קשיא "במשימה"
+    } תירוץ ק {
+        תא שמע(ק.הודעה)
+    }
+}
+נסי { כוותא.מלבן(1, 2, 3, 4) } תירוץ ק { תא שמע(ק.הודעה) }
+כוותא.התחל("א", 300, 200)
+טען()
+יהא נ ליהוי 0
+כל כמה ד כוותא.פעיל() {
+    נ אוסיף 1
+    נסי {
+        כוותא.צבע(נ, 300, 0)
+    } תירוץ ק {
+        אי נ שוי 1 { תא שמע(ק.הודעה) }
+    }
+    כוותא.כתוב("א" צרף נ)
+}
+תא שמע("סוף")
+END2
+expect 'wait 1;wait 20;wait 1' "$(printf 'יש לקרוא תחילה לכוותא.התחל\nערכי צבע הם מ־0 עד 255\nבמשימה\nסוף')"
+SUGYA_WINDOW_SCRIPT='wait 1;wait 20' SUGYA_TRACE=1 "$d/program" 2>"$d/error" >/dev/null
 test "$(grep -c '^new' "$d/error")" = "$(grep -c 'refs=0' "$d/error")"
 
 # Errors while running

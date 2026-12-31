@@ -52,7 +52,11 @@ if errorlevel 1 goto tool_failed
 if errorlevel 1 goto finish
 if "%mode%"=="asm" goto show
 
-cl /nologo /c /TC /utf-8 /O2 /Fo"%work%\runtime.obj" "%home%runtime.c" >"%log%" 2>&1
+rem Exceptions need another version of these.
+set "exceptions="
+findstr /C:"sugya_land" "%work%\out.asm" >nul
+if not errorlevel 1 set "exceptions=/DSUGYA_EXCEPTIONS"
+cl /nologo /c /TC /utf-8 /O2 %exceptions% /Fo"%work%\runtime.obj" "%home%runtime.c" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
 ml64 /nologo /c /Fo "%work%\program.obj" "%work%\out.asm" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
@@ -61,7 +65,7 @@ set "tasks="
 set "define="
 findstr /C:"sugya_task_" "%work%\out.asm" >nul
 if errorlevel 1 goto check_window
-cl /nologo /c /TC /utf-8 /O2 /Fo"%work%\async.obj" "%home%async.c" >"%log%" 2>&1
+cl /nologo /c /TC /utf-8 /O2 %exceptions% /Fo"%work%\async.obj" "%home%async.c" >"%log%" 2>&1
 if errorlevel 1 goto tool_failed
 set "tasks="%work%\async.obj""
 set "define=/DSUGYA_ASYNC"

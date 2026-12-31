@@ -368,7 +368,8 @@ the folder in which the program runs.
 | `כתבא.קיים(נתיב)` | whether there is a file or folder with this path |
 | `כתבא.מחק(נתיב)` | deletes a file, but not a folder |
 
-If the system refuses, the program stops with an error that includes the reason.
+If the system refuses, the program stops with an error that includes the reason, unless it
+[catches the error](#exceptions).
 Text is read and written exactly as it is, so add `"\n"` where a line should end.
 
 See [examples/files.sugya](examples/files.sugya).
@@ -384,7 +385,7 @@ See [examples/files.sugya](examples/files.sugya).
 | `רשתא.קיים(כתובת)` | whether there is something at the address |
 
 If there is no answer, or it is an error such as 404, `קרא` and `שלח` stop the program,
-so ask `קיים` first. An answer can have up to 64 MB of text. Start addresses with
+so ask `קיים` first, or [catch the error](#exceptions). An answer can have up to 64 MB of text. Start addresses with
 `https://`: anyone on the way can read and change what goes over `http://`.
 
 [examples/registry.sugya](examples/registry.sugya) lists the versions of a package in the
@@ -795,8 +796,10 @@ function in JavaScript:
 - &lrm;`המתן` before `רשתא.קרא`, `רשתא.שלח` or `רשתא.קיים` lets others go on until the answer
   arrives. This needs libcurl 7.66 or newer.
 - A program ends when everything that it started has ended, unless it uses `עלמא.סיים`.
-- There are no exceptions, so a failure in an async function ends the program. So does
-  waiting for something that can never happen, such as a function that waits for itself.
+- A failure in an async function reaches whoever waits for it: see [Exceptions](#exceptions).
+  If nobody does, it ends the program.
+- Waiting for something that can never happen, such as a function that waits for itself, ends
+  the program with an error.
 
 Everything runs on one thread, one function at a time, so nothing changes between two
 waits. A calculation, a file or `עלמא.שורה()` holds up everything else. While a window
@@ -807,6 +810,64 @@ something of its own, that comes first.
 
 See [examples/25-async.sugya](examples/25-async.sugya) and
 [tutorial 25](tutorials/25-async.md).
+
+### Exceptions
+
+&lrm;`נסי` tries something that may fail, and `תירוץ` answers the difficulty:
+
+```text
+מינא חסר_מוצר(מילתא מוצר) תולדת תקלה {
+}
+
+מהלך מחיר(מילון מילתא מנינא מחירים, מילתא מוצר) {
+    אי לא מחירים.מכיל(מוצר) {
+        קשיא חסר_מוצר("אין מוצר כזה", מוצר)
+    }
+    הדר מחירים[מוצר]
+}
+
+יהא מחירים ליהוי מילון מילתא מנינא()
+נסי {
+    תא שמע(מחיר(מחירים, "לחם"))
+} תירוץ חסר_מוצר ח {
+    תא שמע(ח.הודעה צרף ": " צרף ח.מוצר)
+} תירוץ ת {
+    תא שמע(ת.הודעה)
+} לבסוף {
+    תא שמע("סוף")
+}
+```
+
+| Sugya | JavaScript | Meaning |
+|---|---|---|
+| `קשיא "הודעה"` | `throw new Error("…")` | stop here, and go to the nearest `תירוץ` |
+| `קשיא ת` | `throw e` | the same with an object of `תקלה`, also one that was caught |
+| `נסי { … }` | `try` | the statements that may fail |
+| `תירוץ ת { … }` | `catch (e)` | what to do then; `ת` may be left out |
+| `תירוץ מינא_של_תקלה ת { … }` | `instanceof` in a `catch` | only for this class and those that inherit from it |
+| `לבסוף { … }` | `finally` | always, also after `הדר`, `פוק` or `זיל` |
+
+- What is caught is always an object of the built-in class `תקלה`, with the field `הודעה`. A
+  class that inherits from it can add fields, which come after `הודעה` in its constructor.
+- The first `תירוץ` that fits is used. One without a class fits everything, so it comes last.
+  If none fits, the failure goes on to the next `נסי` around it, also in the calling function.
+- Errors of the language can be caught too, such as a division by zero, a position outside an
+  array, a file that is missing or a request without an answer.
+- An error that nobody catches ends the program with its message and exit status 1.
+- &lrm;`הדר`, `פוק`, `זיל` or `קשיא` in `לבסוף` replaces what was going on, as in JavaScript.
+- &lrm;`המתן` on an async function that failed fails in the same way, and so does
+  `הבטחה.כולם` when one of its promises fails.
+- &lrm;`עלמא.סיים` ends the program without `לבסוף`. Running out of memory, and waiting for
+  something that can never happen, cannot be caught.
+
+A program that uses none of these words does not pay for them: its code stays the same. In a
+program that does, `-O` keeps variables in memory and not in registers.
+
+&lrm;`נסי`, `תירוץ`, `לבסוף`, `קשיא` and `תקלה` are not reserved. If a program gives one of
+these names to something of its own, that comes first.
+
+See [examples/26-exceptions.sugya](examples/26-exceptions.sugya) and
+[tutorial 26](tutorials/26-exceptions.md).
 
 ## 8. Classes and objects
 

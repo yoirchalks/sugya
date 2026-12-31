@@ -133,8 +133,8 @@ case $arch in x86_64|arm64) ;; *) fail "Unsupported architecture: $arch";; esac
 # Compile a C file once, and again only when it changes. Sets object to the result.
 object() {
     source=$home/$1; shift
-    variant=''
-    case " $* " in *' -DSUGYA_ASYNC '*) variant=async-;; esac
+    # A program with exceptions, or a window with async functions, uses other versions.
+    variant=$(printf '%s\n' "$@" | sed -n 's/^-DSUGYA_//p' | tr '\n' '-')
     object=$home/.sugyac-$(uname -s)-$target_arch-$variant$(basename "$source").o
     if [ ! -f "$object" ] || [ "$source" -nt "$object" ] ||
        [ "$home/window.h" -nt "$object" ] || [ "$home/network.h" -nt "$object" ] || [ "$home/sugya" -nt "$object" ]; then
@@ -150,13 +150,14 @@ link() {
     window=''
     ! grep -q sugya_window_ "$dir/out.s" || window=1
     # Only programs with async functions or promises need these.
-    tasks='' requests=''
+    tasks='' requests='' exceptions=''
+    ! grep -q sugya_land "$dir/out.s" || exceptions=-DSUGYA_EXCEPTIONS
     ! grep -q sugya_task_ "$dir/out.s" || tasks=1
     ! grep -q sugya_net_start_ "$dir/out.s" || requests=1
     target_arch=$host
     if [ "$(uname -s)" = Darwin ]; then
         target_arch=$arch
-        object runtime.c -arch "$arch"; set -- "$@" "$object"
+        object runtime.c -arch "$arch" $exceptions; set -- "$@" "$object"
         if [ -n "$window" ]; then
             object window.c -arch "$arch" ${tasks:+-DSUGYA_ASYNC}; set -- "$@" "$object"
             object window_mac.m -arch "$arch" -fobjc-arc
@@ -166,11 +167,11 @@ link() {
             object network.c -arch "$arch"; set -- "$@" "$object" -lcurl
             if [ -n "$requests" ]; then object network_async.c -arch "$arch"; set -- "$@" "$object"; fi
         fi
-        if [ -n "$tasks" ]; then object async.c -arch "$arch"; set -- "$@" "$object"; fi
+        if [ -n "$tasks" ]; then object async.c -arch "$arch" $exceptions; set -- "$@" "$object"; fi
         cc -arch "$arch" "$@"
         return
     fi
-    object runtime.c; set -- "$@" "$object"
+    object runtime.c $exceptions; set -- "$@" "$object"
     if [ -n "$window" ]; then
         pkg-config --exists gtk+-3.0 2>/dev/null ||
             fail "Windows need GTK 3 and pkg-config. On Debian or Ubuntu: sudo apt install libgtk-3-dev pkg-config"
@@ -190,7 +191,7 @@ link() {
         # shellcheck disable=SC2046
         set -- "$@" "$object" $(pkg-config --libs libcurl)
     fi
-    if [ -n "$tasks" ]; then object async.c; set -- "$@" "$object"; fi
+    if [ -n "$tasks" ]; then object async.c $exceptions; set -- "$@" "$object"; fi
     cc "$@" -lm
 }
 

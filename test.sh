@@ -13,34 +13,39 @@ case $(uname -s) in
         # Paths are native from here on, so Git Bash must not rewrite arguments.
         export MSYS2_ARG_CONV_EXCL='*'
         cl -nologo -std:c++17 -utf-8 -EHsc "-Fo$d/sugya.obj" "-Fe$d/sugya.exe" sugya.cpp >&2
-        cl -nologo -c -TC -utf-8 "-Fo$d/async.obj" async.c >&2
-        cl -nologo -c -TC -utf-8 "-Fo$d/runtime.obj" runtime.c >&2;;
+        for f in async runtime; do
+            cl -nologo -c -TC -utf-8 "-Fo$d/$f.obj" $f.c >&2
+            cl -nologo -c -TC -utf-8 -DSUGYA_EXCEPTIONS "-Fo$d/$f-exceptions.obj" $f.c >&2
+        done;;
     *) platform=native; c++ -std=c++17 sugya.cpp -o "$d/sugya";;
 esac
 link() {
-    tasks=''
+    tasks='' variant='' define=''
     ! grep -q sugya_task_ "$2" || tasks=1
+    ! grep -q sugya_land "$2" || { variant=-exceptions; define=-DSUGYA_EXCEPTIONS; }
     if [ $platform = windows ]; then
         ml64 -nologo -c -Fo "$3.obj" "$2" >&2
-        cl -nologo "-Fe$3.exe" "$3.obj" "$d/runtime.obj" ${tasks:+"$d/async.obj"} >&2
+        cl -nologo "-Fe$3.exe" "$3.obj" "$d/runtime$variant.obj" ${tasks:+"$d/async$variant.obj"} >&2
     elif [ "$(uname -s)" = Darwin ]; then
         # Compile each C file only once for an architecture, as the launcher does.
-        [ -f "$d/runtime-$1.o" ] || cc -O2 -ffp-contract=off -arch "$1" -c runtime.c -o "$d/runtime-$1.o"
-        [ -z "$tasks" ] || [ -f "$d/async-$1.o" ] || cc -O2 -arch "$1" -c async.c -o "$d/async-$1.o"
+        runtime=$d/runtime-$1$variant.o async=$d/async-$1$variant.o
+        [ -f "$runtime" ] || cc -O2 -ffp-contract=off -arch "$1" $define -c runtime.c -o "$runtime"
+        [ -z "$tasks" ] || [ -f "$async" ] || cc -O2 -arch "$1" $define -c async.c -o "$async"
         if grep -q sugya_window_ "$2"; then
             if [ ! -f "$d/window_mac-$1.o" ]; then
                 cc -arch "$1" -c window.c -o "$d/window-$1.o"
                 cc -arch "$1" -fobjc-arc -c window_mac.m -o "$d/window_mac-$1.o"
             fi
-            cc -arch "$1" "$2" "$d/runtime-$1.o" "$d/window-$1.o" "$d/window_mac-$1.o" \
+            cc -arch "$1" "$2" "$runtime" "$d/window-$1.o" "$d/window_mac-$1.o" \
                 -framework Cocoa -framework QuartzCore -o "$3"
         elif grep -q sugya_net_ "$2"; then
-            cc -arch "$1" "$2" "$d/runtime-$1.o" network.c -lcurl -o "$3"
-        else cc -arch "$1" "$2" "$d/runtime-$1.o" ${tasks:+"$d/async-$1.o"} -o "$3"; fi
+            cc -arch "$1" "$2" "$runtime" network.c -lcurl -o "$3"
+        else cc -arch "$1" "$2" "$runtime" ${tasks:+"$async"} -o "$3"; fi
     else
-        [ -f "$d/runtime.o" ] || cc -O2 -ffp-contract=off -c runtime.c -o "$d/runtime.o"
-        [ -z "$tasks" ] || [ -f "$d/async.o" ] || cc -O2 -c async.c -o "$d/async.o"
-        cc "$2" "$d/runtime.o" ${tasks:+"$d/async.o"} -o "$3" -lm
+        runtime=$d/runtime$variant.o async=$d/async$variant.o
+        [ -f "$runtime" ] || cc -O2 -ffp-contract=off $define -c runtime.c -o "$runtime"
+        [ -z "$tasks" ] || [ -f "$async" ] || cc -O2 $define -c async.c -o "$async"
+        cc "$2" "$runtime" ${tasks:+"$async"} -o "$3" -lm
     fi
 }
 run() {
@@ -2213,6 +2218,253 @@ grep -q 'לא תתקיים' "$d/error"
 echo 'הבטחה.ראשון(סדרא הבטחה מנינא())' > "$d/check"
 if run "$d/check" 2>"$d/error"; then exit 1; fi
 grep -q 'לפחות הבטחה אחת' "$d/error"
+# Exceptions. Each program must also free everything, and do the same when it looks for
+# circles all the time.
+cat > "$d/exceptions" <<'END'
+לשנא דארמית
+מינא שגיאת_גיל(מנינא גיל) תולדת תקלה {
+}
+מינא שגיאת_תינוק() תולדת שגיאת_גיל {
+}
+מינא פח(מילתא שם, דילמא פח חבר) {
+    בנה(מילתא שם, נ) {
+        דידי.שם ליהוי שם
+        דידי.חבר ליהוי דידי
+        אי נ שוי 0 { קשיא "פח ריק" }
+    }
+    מהלך מילתא תוכן(נ, מילתא ס) {
+        הדר דידי.שם צרף [ס, "ב"][נ]
+    }
+}
+מהלך מנינא בדוק(מילתא שם, גיל) {
+    יהא זמני ליהוי שם צרף "?"
+    אי גיל שוי 0 { קשיא שגיאת_תינוק("תינוק " צרף זמני, 0) }
+    אי גיל זוטר 0 { קשיא שגיאת_גיל("שלילי " צרף זמני, גיל) }
+    אי גיל טפי 120 { קשיא "מבוגר מדי" }
+    הדר גיל
+}
+מהלך מילתא נסיון(מילתא שם, גיל) {
+    נסי {
+        יהא רשימה ליהוי [שם, "ב"]
+        הדר רשימה[0] צרף בדוק(שם צרף "!", גיל)
+    } תירוץ שגיאת_גיל ש {
+        הדר "גיל " צרף ש.גיל צרף " " צרף ש.הודעה
+    } תירוץ ק {
+        הדר ק.הודעה
+    } לבסוף {
+        תא שמע("סוף " צרף שם)
+    }
+}
+מהלך מילתא דורס() {
+    נסי { הדר "ראשון" צרף 1 } לבסוף { הדר "אחרון" צרף 2 }
+}
+מהלך מילתא בולע() {
+    נסי { קשיא "אבוד" } לבסוף { הדר "נבלע" }
+}
+מהלך מילתא מקונן() {
+    נסי {
+        נסי { הדר "ערך" צרף 1 } לבסוף { תא שמע("פנימי") }
+    } לבסוף { תא שמע("חיצוני") }
+}
+מהלך עמוק(נ) {
+    יהא מ ליהוי "" צרף נ
+    אי נ שוי 0 { הדר 1 פליג נ }
+    הדר עמוק(נ בציר 1) אוסיף מ.מנין()
+}
+מהלך כפול כפול2(כפול א, כפול ב) {
+    נסי { הדר א אוסיף ב } לבסוף { תא שמע("כפול") }
+}
+תא שמע(נסיון("א", 5))
+תא שמע(נסיון("ב", בציר 3))
+תא שמע(נסיון("ג", 0))
+תא שמע(נסיון("ד", 200))
+תא שמע(דורס())
+תא שמע(בולע())
+תא שמע(מקונן())
+תא שמע(כפול2(1.5, 2))
+יהא ס ליהוי [1, 2]
+כל נ מן 0 עד 6 {
+    כל ט בגו ["ט"] {
+        נסי {
+            יהא זמני ליהוי ט צרף נ
+            אי נ שוי 1 { זיל }
+            אי נ שוי 4 { פוק }
+            תא שמע(ס[נ] צרף (10 פליג נ))
+        } תירוץ ק {
+            תא שמע(ק.הודעה)
+            אי נ שוי 3 { פוק }
+        } לבסוף {
+            תא שמע("סיבוב " צרף נ)
+        }
+    }
+}
+נסי {
+    נסי { קשיא "פנימי" } תירוץ שגיאת_גיל { תא שמע("לא") }
+} תירוץ ק { תא שמע("חיצוני " צרף ק.הודעה) }
+נסי {
+    נסי { קשיא "א" } תירוץ ק { קשיא ק.הודעה צרף "ב" } לבסוף { תא שמע("לבסוף") }
+} תירוץ ק { תא שמע(ק.הודעה) }
+נסי { תא שמע(עמוק(50)) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { תא שמע(פח("מלא", 1).תוכן(7, "א" צרף 1)) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { יהא פ ליהוי פח("א" צרף 1, 0) } תירוץ ק { תא שמע(ק.הודעה) }
+יהא מילון מילתא סדרא מילתא מ ליהוי מילון מילתא סדרא מילתא()
+נסי { מ["א" צרף 1].הוסף("ב" צרף 2) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { ס[9] ליהוי 5 } תירוץ ק { תא שמע(ק.הודעה) }
+יהא מילים ליהוי ["א" צרף 1]
+נסי { מילים[3] ליהוי "ב" צרף 2 } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { תא שמע(("ל" צרף 1) צרף ("12x" צרף 1).מספר()) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { תא שמע(("א" צרף 1).החלף("", "ב" צרף 1)) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { תא שמע(("א" צרף 1).קטע(2, 9)) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { תא שמע(("א" צרף 1)[5]) } תירוץ ק { תא שמע(ק.הודעה) }
+יהא דילמא פח ריק ליהוי ליכא
+נסי { תא שמע(ריק.שם) } תירוץ ק { תא שמע(ק.הודעה) }
+יהא תקלה שמורה ליהוי תקלה("שמורה")
+נסי { קשיא שמורה } תירוץ ק { תא שמע(ק שוי שמורה) }
+END
+test "$(circles "$d/exceptions")" = 'סוף א
+א5
+סוף ב
+גיל -3 שלילי ב!?
+סוף ג
+גיל 0 תינוק ג!?
+סוף ד
+מבוגר מדי
+אחרון2
+נבלע
+פנימי
+חיצוני
+ערך1
+כפול
+3.5
+חלוקה באפס או גלישה בחלוקה
+סיבוב 0
+סיבוב 1
+מקום 2 מחוץ לסדרא שאורכה 2
+סיבוב 2
+מקום 3 מחוץ לסדרא שאורכה 2
+סיבוב 3
+סיבוב 4
+מקום 5 מחוץ לסדרא שאורכה 2
+סיבוב 5
+חיצוני פנימי
+לבסוף
+אב
+חלוקה באפס או גלישה בחלוקה
+מקום 7 מחוץ לסדרא שאורכה 2
+פח ריק
+אין במילון מפתח א1
+מקום 9 מחוץ לסדרא שאורכה 2
+מקום 3 מחוץ לסדרא שאורכה 1
+המילתא אינה מספר שלם
+אין להחליף מילתא ריקה
+קטע 2 עד 9 מחוץ למילתא שאורכה 2
+מקום 5 מחוץ למילתא שאורכה 2
+אין כאן עצם, אלא ליכא
+1'
+# With async functions, as in JavaScript.
+cat > "$d/check" <<'END'
+לשנא דארמית
+אדהכי מהלך מילתא נכשל(מילתא מה, זמן) {
+    יהא זמני ליהוי מה צרף "!"
+    אי זמן טפי 0 { המתן הבטחה.השהה(זמן) }
+    קשיא זמני
+}
+אדהכי מהלך מנינא מצליח(זמן) {
+    המתן הבטחה.השהה(זמן)
+    הדר זמן
+}
+אדהכי מהלך מילתא תפוס(זמן) {
+    נסי {
+        הדר המתן נכשל("בתוך", זמן)
+    } תירוץ ק {
+        המתן הבטחה.השהה(1)
+        הדר "נתפס " צרף ק.הודעה
+    } לבסוף {
+        המתן הבטחה.השהה(1)
+        תא שמע "ניקוי"
+    }
+}
+אדהכי מהלך מנינא חלוקה(נ) { הדר 10 פליג נ }
+תא שמע(המתן תפוס(0))
+תא שמע(המתן תפוס(5))
+נסי { המתן הבטחה.כולם([חלוקה(1), חלוקה(0), חלוקה(0)]) } תירוץ ק { תא שמע(ק.הודעה) }
+יהא נ ליהוי נכשל("פעמיים", 3)
+כל א מן 0 עד 2 {
+    נסי { תא שמע(המתן נ) } תירוץ ק { תא שמע(ק.הודעה) }
+}
+נסי { תא שמע(המתן הבטחה.ראשון([נכשל("ראשון", 1), נכשל("שני", 9)])) } תירוץ ק { תא שמע(ק.הודעה) }
+נסי { המתן הבטחה.ראשון(סדרא הבטחה מנינא()) } תירוץ ק { תא שמע(ק.הודעה) }
+יהא משימות ליהוי סדרא הבטחה מילתא()
+כל א מן 0 עד 100 { משימות.הוסף(תפוס(א שיורא 5)) }
+תא שמע((המתן הבטחה.כולם(משימות)).מנין())
+END
+test "$(circles "$d/check" | uniq)" = 'ניקוי
+נתפס בתוך!
+ניקוי
+נתפס בתוך!
+חלוקה באפס או גלישה בחלוקה
+פעמיים!
+ראשון!
+הבטחה.ראשון צריך לפחות הבטחה אחת
+ניקוי
+100'
+test "$(run examples/26-exceptions.sugya)" = '30: נמשך
+יתרה: 70
+500: חסרים 430
+יתרה: 70
+שלושים: המילתא אינה מספר שלם
+יתרה: 70
+0: סכום לא חוקי: 0
+יתרה: 70
+70: נמשך
+יתרה: 0
+נדחו 3'
+test "$(run tutorials/solutions/26-exceptions.sugya)" = 'מדלגים על תפוחים
+12
+מדלגים על אין
+מדלגים על כאן
+מדלגים על מספר
+אין מה לסכם'
+# Without a תירוץ, the message is the same as in a program without exceptions.
+for bad in 'קשיא "אוי"|אוי' 'נסי\nקשיא "אוי"\nלבסוף\nתא שמע("סוף")\nהדרן|אוי' 'נסי\nתא שמע(1)\nתירוץ\nהדרן\nתא שמע([1][5])|מקום 5 מחוץ' \
+    'אדהכי מהלך א()\nקשיא "אוי"\nהדרן\nא()\nהמתן הבטחה.השהה(50)\nתא שמע("לא")|אוי'; do
+    printf "${bad%|*}\n" > "$d/check"
+    if run "$d/check" > "$d/printed" 2>"$d/error"; then exit 1; fi
+    grep -q "^קשיא: ${bad##*|}" "$d/error"
+    if grep -q 'לא' "$d/printed"; then exit 1; fi
+done
+# These words as names of the program.
+cat > "$d/check" <<'END'
+מינא תקלה(מילתא לבסוף)
+הדרן
+מהלך קשיא(נסי)
+    הדר נסי + 1
+הדרן
+יהא תירוץ = 1
+אי תירוץ == 1
+    תירוץ = 2
+הדרן
+קשיא(תירוץ)
+תא שמע(קשיא(תירוץ) צרף תקלה("א").לבסוף)
+END
+test "$(run "$d/check")" = '3א'
+if grep -q 'sugya_land\|sugya_throw' "$d/program.s"; then exit 1; fi
+if [ $platform = native ] && nm "$d/program" | grep -q 'sugya_land\|sugya_throw\|sugya_catch'; then exit 1; fi
+while IFS='|' read -r source message; do
+    printf "$source\n" > "$d/check"
+    if "$d/sugya" "$d/check" >/dev/null 2>"$d/error"; then echo "No error: $source" >&2; exit 1; fi
+    grep -q "$message" "$d/error" || { echo "$source" >&2; cat "$d/error" >&2; exit 1; }
+done <<'END'
+נסי\nתא שמע(1)\nהדרן|צריך תירוץ או לבסוף
+נסי\nתירוץ ק\nתירוץ ק\nהדרן|שמקבל הכל
+נסי\nלבסוף\nתירוץ ק\nהדרן|להיות אחרון
+נסי\nתירוץ מנינא ק\nהדרן|צריך תקלה
+מינא א()\nהדרן\nנסי\nתירוץ א ק\nהדרן|צריך תקלה
+קשיא 5|צריך מילתא או תקלה
+נסי\nתירוץ ק\nהדרן\nתא שמע(ק.הודעה)|לא מוכר
+מהלך מילתא א()\nנסי\nהדר "א"\nתירוץ ק\nהדרן\nהדרן|לא כל המסלולים
+נסי\nתא שמע(1)|חסר הדרן
+END
 # What -O does to the code. The suite with OPT=-O tests that the code is right.
 cat > "$d/check" <<'END'
 מהלך סכום(נ)
@@ -2233,10 +2485,18 @@ for a in x86_64 arm64; do
     # No variables in memory, conditions as values, products of constants or checks.
     if grep -E '\[(rbp|x29)|set|mul|Lbool|Lerr' "$d/loop"; then echo "Not optimized: $a" >&2; exit 1; fi
 done
+# The assembler of Windows needs a declaration of every function of the runtime.
+for f in "$d/tasks" "$d/exceptions"; do
+    "$d/sugya" "$f" ${OPT:-} --arch x86_64 --platform windows > "$d/windows.s"
+    grep -o 'sugya_[a-z_]*' "$d/windows.s" | sort -u > "$d/used"
+    grep -E '^(EXTERN|PUBLIC) ' "$d/windows.s" | grep -o 'sugya_[a-z_]*' | sort -u > "$d/declared"
+    missing=$(comm -23 "$d/used" "$d/declared")
+    test -z "$missing" || { echo "Not declared on Windows: $missing" >&2; exit 1; }
+done
 # The other architecture cannot always run here, but Apple tools can link it.
 if [ "$(uname -s)" = Darwin ]; then
     case $arch in arm64) other=x86_64;; *) other=arm64;; esac
-    for f in examples/*.sugya "$d/tasks" "$d/check"; do
+    for f in examples/*.sugya "$d/tasks" "$d/exceptions" "$d/check"; do
         "$d/sugya" "$f" ${OPT:-} --arch $other > "$d/other.s"
         link $other "$d/other.s" "$d/other"
     done

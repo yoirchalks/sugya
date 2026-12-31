@@ -147,4 +147,37 @@ together
 together' "$url/together"
 SUGYA_TRACE=1 ./net "$url/together" 2> trace > /dev/null
 [ "$(grep -c '^new' trace)" = "$(grep -c '^release.* refs=0$' trace)" ] || { echo "Leaked" >&2; exit 1; }
+# A failed request can be caught, and then releases everything too.
+cat > caught.sugya <<'END'
+אייתי עלמא
+אייתי רשתא
+יהא כתובת = עלמא.ארגומנטים()[0]
+כל דף בגו ["/missing", "/text", "/zero", "/moved"]
+    נסי
+        תא שמע(רשתא.קרא(כתובת צרף דף))
+    תירוץ ק
+        תא שמע(ק.הודעה)
+    לבסוף
+        תא שמע(דף)
+    הדרן
+הדרן
+END
+sed 's/רשתא\.קרא([^)]*)/(המתן &)/' caught.sugya > caught-waiting.sugya
+grep -q 'המתן רשתא' caught-waiting.sugya
+for f in caught caught-waiting; do
+    "$home/sugya" build $f.sugya ${OPT:-} -f -o net > /dev/null
+    status=0
+    SUGYA_TRACE=1 ./net "$url" > out 2> trace || status=$?
+    [ $status = 0 ] && [ "$(cat out)" = "אין תשובה מן $url/missing (HTTP 404)
+/missing
+שלום
+עולם
+/text
+אין תשובה מן $url/zero (התשובה אינה מילתא)
+/zero
+שלום
+עולם
+/moved" ] || { echo "Failed: $f: status $status" >&2; cat out >&2; exit 1; }
+    [ "$(grep -c '^new' trace)" = "$(grep -c '^release.* refs=0$' trace)" ] || { echo "Leaked: $f" >&2; exit 1; }
+done
 echo "Passed network ${OPT:-default}"

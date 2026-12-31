@@ -26,6 +26,7 @@
 // The layout of runtime.c. Arrays have a length, a capacity and a buffer.
 typedef struct { size_t refs,mask; intptr_t fields[1]; } Value;
 extern void sugya_release(Value *v);
+extern void sugya_die(const char *message);
 extern Value *sugya_copy(const char *s);
 extern Value *sugya_array(long long count,long long counted);
 extern Value *sugya_object(size_t count,size_t mask);
@@ -47,9 +48,9 @@ enum { MARGIN=16, GAP=10, HEIGHT=34, BAR=10, FONT=16, OPTION=30 };
 enum { BLUE=0x2967CD, DARK=0x141820, GRAY=0xAAB0BA, LIGHT=0xE3E6EB, WHITE=0xFFFFFF, SELECTED=0xB4D5FE };
 
 static void *allocate(void *old,size_t count,size_t bytes) {
-    if(count>SIZE_MAX/2/bytes) sugya_fail("אין די זיכרון");
+    if(count>SIZE_MAX/2/bytes) sugya_die("אין די זיכרון");
     void *p=realloc(old,count*bytes+1);
-    if(!p) sugya_fail("אין די זיכרון");
+    if(!p) sugya_die("אין די זיכרון");
     return p;
 }
 static char *duplicate(const char *s,size_t n) {

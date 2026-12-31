@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <string.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include <limits.h>
 #include <math.h>
 #include <time.h>
@@ -36,12 +37,6 @@ static void utf8_console(void) {}
 #include <crt_externs.h>
 #endif
 #endif
-
-void sugya_div_error(void) {
-    utf8_console();
-    fputs("קשיא: חלוקה באפס או גלישה בחלוקה\n", stderr);
-    exit(1);
-}
 
 // Whether s holds one integer, with optional whitespace around it.
 static int parse_number(const char *s,long long *n) {
@@ -83,12 +78,55 @@ enum { VALUE_HEADER=offsetof(Value,fields) };
 #define SUSPECT ((size_t)1<<31)
 #define ARRAY ((size_t)1<<(sizeof(size_t)*8-1))
 #define COUNTED_ITEMS (ARRAY>>1)
-static void fail(const char *message) {
+// End the program with a message that no תירוץ receives.
+void sugya_die(const char *message) {
     utf8_console();
+    fflush(stdout);
     fprintf(stderr,"קשיא: %s\n",message);
     exit(1);
 }
-// For window.c.
+#ifdef SUGYA_EXCEPTIONS
+// The program has exceptions, so an error continues at the closest תירוץ. This skips
+// the C functions that are running, so one that owns references gives them up first.
+#define LOSE(v) sugya_release(v)
+void sugya_release(Value *v);
+Value *sugya_object(size_t count,size_t mask);
+Value *sugya_copy(const char *s);
+// In the generated code: the frame that called the runtime, and a jump to the place
+// where it continues after an exception.
+extern void *sugya_frame;
+extern void sugya_land(void *frame);
+Value *sugya_error; // on its way to a תירוץ, or null
+void sugya_throw(Value *error) {
+    sugya_error=error;
+    sugya_land(sugya_frame);
+}
+void sugya_rethrow(void) { sugya_land(sugya_frame); }
+Value *sugya_catch(void) {
+    Value *error=sugya_error;
+    sugya_error=NULL;
+    return error;
+}
+// A תקלה, which the compiler always makes the first class. It takes over the text.
+Value *sugya_error_of(Value *message) {
+    Value *error=sugya_object(1,(size_t)1<<32|1);
+    error->fields[0]=(intptr_t)message;
+    return error;
+}
+void sugya_throw_text(Value *message) { sugya_throw(sugya_error_of(message)); }
+long long sugya_error_class(void) { return (long long)(sugya_error->mask>>32); }
+void sugya_die_of(Value *error) { sugya_die((const char*)((Value*)error->fields[0])->fields); }
+void sugya_uncaught(void) { sugya_die_of(sugya_error); }
+static void fail(const char *message) { sugya_throw_text(sugya_copy(message)); }
+// The message is a value of its own, which this takes over.
+void sugya_fail_text(Value *message) { sugya_throw_text(message); }
+#else
+#define LOSE(v) ((void)0)
+static void fail(const char *message) { sugya_die(message); }
+void sugya_fail_text(Value *message) { fail((const char*)message->fields); }
+#endif
+void sugya_div_error(void) { fail("חלוקה באפס או גלישה בחלוקה"); }
+// For window.c and others.
 void sugya_fail(const char *message){fail(message);}
 static void trace(const char *event,Value *v) {
     static int on=-1;
@@ -101,7 +139,7 @@ static size_t held;
 static size_t size_of(void *block){return block?BLOCK_SIZE(block):0;}
 static void *zeroed(size_t count,size_t bytes) {
     void *block=calloc(count,bytes);
-    if(!block) fail("אין די זיכרון");
+    if(!block) sugya_die("אין די זיכרון");
     held+=size_of(block);
     return block;
 }
@@ -115,7 +153,7 @@ static Links ring={&ring,&ring};
 static Links *links(Value *v){return (Links*)v-1;}
 static Value *alloc_value(size_t bytes,size_t mask) {
     size_t front=mask&CYCLIC?sizeof(Links):0;
-    if(bytes>SIZE_MAX-VALUE_HEADER-front) fail("אין די זיכרון");
+    if(bytes>SIZE_MAX-VALUE_HEADER-front) sugya_die("אין די זיכרון");
     Value *v=(Value*)((char*)zeroed(1,front+VALUE_HEADER+bytes)+front);
     v->refs=1; v->mask=mask;
     if(front) {
@@ -180,7 +218,7 @@ void sugya_release(Value *v) {
 // of required are the fields that must hold an object.
 Value *sugya_ready(Value *v,long long required) {
     for(size_t bits=(size_t)required,i=0;bits;bits>>=1,++i)
-        if((bits&1) && !v->fields[i]) fail("בנה לא נתן ערך לכל השדות");
+        if((bits&1) && !v->fields[i]) { LOSE(v); fail("בנה לא נתן ערך לכל השדות"); }
     return v;
 }
 // Check a דילמא before it is used as an object.
@@ -198,28 +236,29 @@ long long sugya_same(Value *a,Value *b) {
 static void append(Value *a,intptr_t item) {
     if(a->fields[0]==a->fields[1]) {
         size_t capacity=a->fields[1]?(size_t)a->fields[1]*2:4;
-        if(capacity>SIZE_MAX/2/sizeof(intptr_t)) fail("אין די זיכרון");
+        if(capacity>SIZE_MAX/2/sizeof(intptr_t)) sugya_die("אין די זיכרון");
         held-=size_of(items(a));
         intptr_t *grown=realloc(items(a),capacity*sizeof *grown);
-        if(!grown) fail("אין די זיכרון");
+        if(!grown) sugya_die("אין די זיכרון");
         held+=size_of(grown);
         a->fields[1]=(intptr_t)capacity;
         a->fields[2]=(intptr_t)grown;
     }
     items(a)[a->fields[0]++]=item;
 }
+static void bad_item(long long i,long long length) {
+    char message[128];
+    snprintf(message,sizeof message,"מקום %lld מחוץ לסדרא שאורכה %lld",i,length);
+    fail(message);
+}
 static intptr_t *item_at(Value *a,long long i) {
-    if(i<0 || i>=a->fields[0]) {
-        char message[128];
-        snprintf(message,sizeof message,"מקום %lld מחוץ לסדרא שאורכה %lld",i,(long long)a->fields[0]);
-        fail(message);
-    }
+    if(i<0 || i>=a->fields[0]) bad_item(i,a->fields[0]);
     return items(a)+i;
 }
 Value *sugya_copy(const char *s);
 Value *sugya_array(long long count,long long counted) {
     if(count<0) fail("אורך סדרא שלילי");
-    if((unsigned long long)count>SIZE_MAX/2/sizeof(intptr_t)) fail("אין די זיכרון");
+    if((unsigned long long)count>SIZE_MAX/2/sizeof(intptr_t)) sugya_die("אין די זיכרון");
     Value *a=alloc_value(3*sizeof(intptr_t),ARRAY|(counted?COUNTED_ITEMS:0));
     if(!count) return a;
     intptr_t *buffer=zeroed((size_t)count,sizeof *buffer);
@@ -325,7 +364,7 @@ long long sugya_length(Value *a) {
 }
 long long sugya_add(Value *a,intptr_t item){append(a,item);return sugya_length(a);}
 intptr_t sugya_pop(Value *a) {
-    if(!a->fields[0]) fail("אין לשלוף מסדרא ריקה");
+    if(!a->fields[0]) { LOSE(a); fail("אין לשלוף מסדרא ריקה"); }
     intptr_t item=items(a)[--a->fields[0]];
     sugya_release(a);
     return item;
@@ -337,12 +376,22 @@ intptr_t sugya_item(Value *a,long long i) {
     if(a->mask&COUNTED_ITEMS) sugya_retain_maybe((Value*)item);
     return item;
 }
+// Give up the array before item_at() fails.
+#define CHECK_ITEM(a,i) if(i<0 || i>=a->fields[0]) no_item(a,i)
+static void no_item(Value *a,long long i) {
+    long long length=a->fields[0];
+    LOSE(a);
+    bad_item(i,length);
+}
 intptr_t sugya_get(Value *a,long long i) {
+    CHECK_ITEM(a,i);
     intptr_t item=sugya_item(a,i);
     sugya_release(a);
     return item;
 }
 void sugya_set(Value *a,long long i,intptr_t item) {
+    if((i<0 || i>=a->fields[0]) && a->mask&COUNTED_ITEMS) LOSE((Value*)item);
+    CHECK_ITEM(a,i);
     intptr_t *place=item_at(a,i),old=*place;
     *place=item;
     if(a->mask&COUNTED_ITEMS) sugya_release((Value*)old);
@@ -365,6 +414,18 @@ Value *sugya_copy(const char *s) {
 // which text does not use, as one more than it is. Zero means that it is not known.
 #define LENGTH_SHIFT 32
 #define LENGTH_LIMIT (((size_t)1<<30)-2)
+// A new text, written as by printf.
+Value *sugya_message(const char *format,...) {
+    va_list values,again;
+    va_start(values,format);
+    va_copy(again,values);
+    int n=vsnprintf(NULL,0,format,values);
+    va_end(values);
+    Value *v=alloc_value((size_t)(n<0?0:n)+1,0);
+    if(n>0) vsnprintf(data(v),(size_t)n+1,format,again);
+    va_end(again);
+    return v;
+}
 static size_t length_of(Value *v) {
     size_t known=v->mask>>LENGTH_SHIFT;
     return known?known-1:strlen(data(v));
@@ -376,7 +437,7 @@ Value *sugya_join(intptr_t a,intptr_t b,int flags) {
     if(!(flags&2)) snprintf(r,sizeof r,"%lld",(long long)b);
     char *x=flags&1?data((Value*)a):l,*y=flags&2?data((Value*)b):r;
     size_t m=flags&1?length_of((Value*)a):strlen(x),n=flags&2?length_of((Value*)b):strlen(y);
-    if(m>=SIZE_MAX/4 || n>=SIZE_MAX/4) fail("אין די זיכרון");
+    if(m>=SIZE_MAX/4 || n>=SIZE_MAX/4) sugya_die("אין די זיכרון");
     // Nobody else can see a text whose only reference is given here, so it can grow
     // in place. Once it is long it gets room to spare, so that adding to it again
     // and again takes time in proportion to what is added.
@@ -414,7 +475,7 @@ static Value *new_text(const char *s,size_t n) {
     return v;
 }
 static size_t grow(size_t total,size_t count,size_t bytes) {
-    if(bytes && count>(SIZE_MAX/2-total)/bytes) fail("אין די זיכרון");
+    if(bytes && count>(SIZE_MAX/2-total)/bytes) sugya_die("אין די זיכרון");
     return total+count*bytes;
 }
 long long sugya_text_compare(Value *a,Value *b) {
@@ -435,6 +496,7 @@ Value *sugya_text_slice(Value *v,long long from,long long to) {
     if(from<0 || to<from || to>length) {
         char message[160];
         snprintf(message,sizeof message,"קטע %lld עד %lld מחוץ למילתא שאורכה %lld",from,to,length);
+        LOSE(v);
         fail(message);
     }
     for(long long i=0;i<from;++i) start=next_character(start);
@@ -450,6 +512,7 @@ Value *sugya_text_at(Value *v,long long i) {
     if(i<0 || i>=length) {
         char message[128];
         snprintf(message,sizeof message,"מקום %lld מחוץ למילתא שאורכה %lld",i,length);
+        LOSE(v);
         fail(message);
     }
     return sugya_text_slice(v,i,i+1);
@@ -474,7 +537,7 @@ long long sugya_text_ends(Value *v,Value *part){return matches(v,part,1);}
 Value *sugya_text_replace(Value *v,Value *old,Value *new_part) {
     const char *s=data(v),*from=data(old),*to=data(new_part),*found;
     size_t n=strlen(from),m=strlen(to),count=0;
-    if(!n) fail("אין להחליף מילתא ריקה");
+    if(!n) { LOSE(v); LOSE(old); LOSE(new_part); fail("אין להחליף מילתא ריקה"); }
     for(const char *p=s;(found=strstr(p,from));p=found+n) ++count;
     Value *result=alloc_value(grow(strlen(s)-count*n+1,count,m),0);
     char *out=data(result);
@@ -515,10 +578,10 @@ Value *sugya_text_reverse(Value *v) {
     return result;
 }
 Value *sugya_text_repeat(Value *v,long long count) {
-    if(count<0) fail("מספר חזרות שלילי");
+    if(count<0) { LOSE(v); fail("מספר חזרות שלילי"); }
     size_t n=strlen(data(v));
     if(!n) return v;
-    if((unsigned long long)count>SIZE_MAX/2) fail("אין די זיכרון");
+    if((unsigned long long)count>SIZE_MAX/2) sugya_die("אין די זיכרון");
     Value *result=alloc_value(grow(1,(size_t)count,n),0);
     for(long long i=0;i<count;++i) memcpy(data(result)+(size_t)i*n,data(v),n);
     sugya_release(v);
@@ -526,7 +589,7 @@ Value *sugya_text_repeat(Value *v,long long count) {
 }
 long long sugya_text_number(Value *v) {
     long long n;
-    if(!parse_number(data(v),&n)) fail("המילתא אינה מספר שלם");
+    if(!parse_number(data(v),&n)) { LOSE(v); fail("המילתא אינה מספר שלם"); }
     sugya_release(v);
     return n;
 }
@@ -588,11 +651,11 @@ static intptr_t take_value(Value *m,intptr_t key,intptr_t place) {
 intptr_t sugya_map_get(Value *m,intptr_t key) {
     intptr_t place=*map_place(m,key);
     if(!place) {
-        utf8_console();
-        fflush(stdout);
-        if(text_keys(m)) fprintf(stderr,"קשיא: אין במילון מפתח %s\n",data((Value*)key));
-        else fprintf(stderr,"קשיא: אין במילון מפתח %lld\n",(long long)key);
-        exit(1);
+        Value *message=text_keys(m)?sugya_message("אין במילון מפתח %s",data((Value*)key)):
+            sugya_message("אין במילון מפתח %lld",(long long)key);
+        if(text_keys(m)) LOSE((Value*)key);
+        LOSE(m);
+        sugya_fail_text(message);
     }
     return take_value(m,key,place);
 }
@@ -987,7 +1050,7 @@ static Value *complex_operation(Value *a,Value *b,char op) {
     if(op=='+') return complex_value(ar+br,ai+bi);
     if(op=='-') return complex_value(ar-br,ai-bi);
     if(op=='*') return complex_value(ar*br-ai*bi,ar*bi+ai*br);
-    if(br==0 && bi==0) fail("חלוקה במרוכב אפס");
+    if(br==0 && bi==0) { LOSE(a); LOSE(b); fail("חלוקה במרוכב אפס"); }
     // Divide by the larger part first, so that its square cannot overflow.
     if(fabs(br)>=fabs(bi)) {
         double ratio=bi/br,denominator=br+bi*ratio;
@@ -1205,12 +1268,12 @@ static int next_byte(void) {
 // Bytes that will become a text.
 typedef struct { char *bytes; size_t length,capacity; } Buffer;
 static void add_byte(Buffer *b,int c) {
-    if(!c) fail("תו אפס אינו יכול להיות במילתא");
+    if(!c) { free(b->bytes); fail("תו אפס אינו יכול להיות במילתא"); }
     if(b->length==b->capacity) {
-        if(b->capacity>SIZE_MAX/4) fail("אין די זיכרון");
+        if(b->capacity>SIZE_MAX/4) sugya_die("אין די זיכרון");
         b->capacity=b->capacity?b->capacity*2:128;
         b->bytes=realloc(b->bytes,b->capacity);
-        if(!b->bytes) fail("אין די זיכרון");
+        if(!b->bytes) sugya_die("אין די זיכרון");
     }
     b->bytes[b->length++]=(char)c;
 }
@@ -1246,13 +1309,13 @@ long long sugya_read(void) {
 static WCHAR *wide_text(const char *s) {
     int n=MultiByteToWideChar(CP_UTF8,0,s,-1,NULL,0);
     WCHAR *w=n?malloc((size_t)n*sizeof *w):NULL;
-    if(!w) fail("אין די זיכרון");
+    if(!w) sugya_die("אין די זיכרון");
     MultiByteToWideChar(CP_UTF8,0,s,-1,w,n);
     return w;
 }
 static Value *from_wide(const WCHAR *w) {
     int n=WideCharToMultiByte(CP_UTF8,0,w,-1,NULL,0,NULL,NULL);
-    if(!n) fail("אין די זיכרון");
+    if(!n) sugya_die("אין די זיכרון");
     Value *v=alloc_value((size_t)n,0);
     WideCharToMultiByte(CP_UTF8,0,w,-1,data(v),n,NULL,NULL);
     return v;
@@ -1264,7 +1327,7 @@ Value *sugya_world_arguments(void) {
 #ifdef _WIN32
     int count;
     WCHAR **values=CommandLineToArgvW(GetCommandLineW(),&count);
-    if(!values) fail("אין די זיכרון");
+    if(!values) sugya_die("אין די זיכרון");
     for(int i=1;i<count;++i) append(result,(intptr_t)from_wide(values[i]));
     LocalFree(values);
 #elif defined(__APPLE__)
@@ -1327,11 +1390,9 @@ long long sugya_world_exit(long long status) {
 }
 
 static void file_fail(const char *action,Value *path) {
-    const char *reason=strerror(errno);
-    utf8_console();
-    fflush(stdout);
-    fprintf(stderr,"קשיא: %s %s (%s)\n",action,data(path),reason);
-    exit(1);
+    Value *message=sugya_message("%s %s (%s)",action,data(path),strerror(errno));
+    LOSE(path);
+    sugya_fail_text(message);
 }
 static FILE *open_file(Value *path,const char *mode) {
 #ifdef _WIN32
@@ -1350,8 +1411,11 @@ Value *sugya_file_read(Value *path) {
     if(!f) file_fail(action,path);
     Buffer b={0};
     int c;
-    while((c=getc(f))!=EOF) add_byte(&b,c);
-    if(ferror(f)) file_fail(action,path);
+    while((c=getc(f))!=EOF) {
+        if(!c) { fclose(f); LOSE(path); }
+        add_byte(&b,c);
+    }
+    if(ferror(f)) { int reason=errno; fclose(f); free(b.bytes); errno=reason; file_fail(action,path); }
     fclose(f);
     sugya_release(path);
     return buffer_text(&b);
@@ -1359,11 +1423,11 @@ Value *sugya_file_read(Value *path) {
 static long long write_file(Value *path,Value *text,const char *mode) {
     static const char action[]="אין לכתוב את";
     FILE *f=open_file(path,mode);
-    if(!f) file_fail(action,path);
+    if(!f) { LOSE(text); file_fail(action,path); }
     size_t n=strlen(data(text));
     // A full disk may be reported only when the file is closed.
     int written=fwrite(data(text),1,n,f)==n;
-    if(fclose(f) || !written) file_fail(action,path);
+    if(fclose(f) || !written) { LOSE(text); file_fail(action,path); }
     sugya_release(path);
     sugya_release(text);
     return 0;

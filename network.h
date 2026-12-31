@@ -11,5 +11,6 @@ typedef struct { CURL *curl; struct curl_slist *headers; Answer answer; char rea
 // where they are until net_end, which gives the reason if the request failed.
 void sugya_net_prepare(Request *r,const char *url,const char *body,int only_ask);
 const char *sugya_net_end(Request *r,CURLcode result);
-void sugya_net_failed(const char *url,const char *problem);
+// The message for a request that failed, as a new text.
+void *sugya_net_message(const char *url,const char *problem);
 #endif

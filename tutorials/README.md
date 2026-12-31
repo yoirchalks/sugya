@@ -82,6 +82,14 @@ You can do this lesson any time after lesson 10.
 |---|---|
 | [25. Doing several things at once](25-async.md) | `אדהכי`, `המתן` and `הבטחה` |
 
+## When something goes wrong
+
+You can do this lesson any time after lesson 20. Only its step 5 needs lesson 25.
+
+| Lesson | You learn |
+|---|---|
+| [26. When something goes wrong](26-exceptions.md) | `נסי`, `תירוץ`, `לבסוף` and `קשיא` |
+
 ## Finished programs
 
 The lessons teach, and the [examples](../examples) folder has finished programs to run

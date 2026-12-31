@@ -196,4 +196,4 @@ For a finished program that uses this lesson, see
 
 ---
 
-Previous: [Finding the waves in a signal](24-fft.md) | [All lessons](README.md)
+Previous: [Finding the waves in a signal](24-fft.md) | Next: [When something goes wrong](26-exceptions.md) | [All lessons](README.md)

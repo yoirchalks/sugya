@@ -7,6 +7,7 @@
 #pragma comment(lib,"shell32")
 #endif
 #include <iostream>
+#include <functional>
 #include <string>
 #include <sstream>
 #include <fstream>
@@ -37,6 +38,29 @@ enum Kind { NUM_INTEGER=1, NUM_NATURAL, NUM_SHORT, NUM_LONG, NUM_FLOAT, NUM_DOUB
 // on the machine stack, and variables at a byte offset below the frame pointer.
 struct Target {
     ostringstream code;
+    // For exceptions. Only a program that uses them is catching. Then each call that can
+    // throw stores where to continue, which landing() gives, and saved tells which of the
+    // values on the stack are references that the continuation must release.
+    bool catching=false;
+    std::function<string(const string&)> landing;
+    vector<bool> saved;
+    void unsave() { if(!saved.empty()) saved.pop_back(); }
+    void own() { if(!saved.empty()) saved.back()=true; }
+    void mark(const string& label) {
+        if(!catching) return;
+        string pad=landing(label);
+        if(!pad.empty()) expectThrow(pad,label.find("sugya_")!=string::npos);
+    }
+    virtual void expectThrow(string pad,bool runtime)=0;
+    virtual void arrive(int bytes)=0;               // the stack is this far below the frame
+    virtual void savedValue(int frame,size_t i)=0;  // value i on the stack to first argument
+    virtual void unwind()=0;                        // continue in the caller
+    virtual int savedBytes()=0;                     // of one value on the stack
+    // Keep the registers that calls preserve, since an exception skips C functions that
+    // would restore them. Only where C called the generated code.
+    virtual int guardCount()=0;
+    virtual void guard(int offset,bool save)=0;
+    virtual string land()=0;                        // sugya_land and sugya_frame
     int checks=0; // numbers the labels of requireObject
     virtual ~Target() {}
     void label(string name) { code<<name<<":\n"; }
@@ -288,14 +312,15 @@ struct X86: Target {
     int depth=0; // pending pushes, for 16-byte call alignment
     string symbol(string name) override { return prefix+name; }
     string variable(int offset) { return "[rbp - "+to_string(offset)+"]"; }
-    void popTo(string reg) { code<<"  pop "<<reg<<"\n"; --depth; }
+    void popTo(string reg) { code<<"  pop "<<reg<<"\n"; --depth; unsave(); }
     void line(int n) override { code<<"  # line "<<n<<"\n"; }
-    void push() override { code<<"  push rax\n"; ++depth; }
+    void push() override { code<<"  push rax\n"; ++depth; saved.push_back(false); }
     void pop() override { popTo("rax"); }
     void popArgument(int i) override { popTo(regs[i]); }
     void prepareCall(size_t) override {}
     void popOperands() override { code<<"  mov rcx, rax\n"; pop(); }
     void call(string label) override {
+        mark(label);
         if (depth%2) code<<"  sub rsp, 8\n";
         code<<"  call "<<label<<"\n";
         if (depth%2) code<<"  add rsp, 8\n";
@@ -357,12 +382,14 @@ struct X86: Target {
     void divide(bool remainder,string id) override {
         code<<"  test rcx, rcx\n  jz Lerr"<<id<<"\n  cmp rcx, -1\n  jne Ldiv"<<id
             <<"\n  mov rdx, 0x8000000000000000\n  cmp rax, rdx\n  jne Ldiv"<<id
-            <<"\nLerr"<<id<<":\n  and rsp, -16\n  call "<<prefix<<"sugya_div_error\n  ud2\nLdiv"
-            <<id<<":\n  cqo\n  idiv rcx\n";
+            <<"\nLerr"<<id<<":\n";
+        fatal("sugya_div_error");
+        code<<"Ldiv"<<id<<":\n  cqo\n  idiv rcx\n";
         if (remainder) code<<"  mov rax, rdx\n";
     }
     void operandArguments() override { code<<"  mov rdi, rax\n  mov rsi, rcx\n"; }
     void fatal(string fn) override {
+        mark(fn);
         code<<"  and rsp, -16\n  call "<<symbol(fn)<<"\n  ud2\n";
     }
     void unless(string condition,int kind,string id) {
@@ -433,7 +460,7 @@ struct X86: Target {
         fromFloat(to==NUM_DOUBLE);
         return true;
     }
-    void saveRight() override { code<<"  push rcx\n"; ++depth; }
+    void saveRight() override { code<<"  push rcx\n"; ++depth; saved.push_back(false); }
     void restoreRight() override { popTo("rcx"); }
     void printNumber() override {
         code<<"  mov rsi, rax\n  lea rdi, [rip + Lfmt]\n  xor eax, eax\n  call "<<prefix<<"printf\n";
@@ -475,7 +502,32 @@ struct X86: Target {
         return text.find("rsp")==string::npos && (text[0]=='[' || (text[0]=='r' && text!="rax" && text!="rcx"));
     }
     // Registers for variables. Windows preserves these too, but was not tested.
-    virtual vector<string> variableRegisters() { return {"rbx","r12","r13","r14","r15"}; }
+    // An exception would lose variables in registers.
+    virtual vector<string> variableRegisters() {
+        return catching?vector<string>{}:vector<string>{"rbx","r12","r13","r14","r15"};
+    }
+    virtual string address(string label) { return "[rip + "+label+"]"; }
+    void expectThrow(string pad,bool runtime) override {
+        code<<"  lea r11, "<<address(pad)<<"\n  mov [rbp - 8], r11\n";
+        if(runtime) code<<"  mov "<<address(symbol("sugya_frame"))<<", rbp\n";
+    }
+    void arrive(int bytes) override { code<<"  lea rsp, [rbp - "<<(bytes+15)/16*16<<"]\n"; }
+    int savedBytes() override { return 8; }
+    void savedValue(int frame,size_t i) override { variableArgument(frame+8*int(i+1)); }
+    void unwind() override { code<<"  mov rbp, [rbp]\n  jmp qword ptr [rbp - 8]\n"; }
+    virtual vector<string> preserved() { return {"rbx","r12","r13","r14","r15"}; }
+    int guardCount() override { return preserved().size(); }
+    void guard(int offset,bool save) override {
+        for(auto& reg:preserved()) {
+            code<<"  mov "<<(save?variable(offset)+", "+reg:reg+", "+variable(offset))<<"\n";
+            offset+=8;
+        }
+    }
+    string land() override {
+        string name=symbol("sugya_land"), frame=symbol("sugya_frame");
+        return ".globl "+name+"\n"+name+":\n  mov rbp, rdi\n  jmp qword ptr [rbp - 8]\n"
+            ".data\n.p2align 3\n.globl "+frame+"\n"+frame+": .quad 0\n.text\n";
+    }
     static bool variableRegister(const string& name) {
         return name=="rbx" || name=="r12" || name=="r13" || name=="r14" || name=="r15";
     }
@@ -608,9 +660,15 @@ struct X86: Target {
 struct WindowsX86: X86 {
     int callReserve=0, callArguments=0;
     vector<string> variableRegisters() override { return {}; }
+    string address(string label) override { return label; }
+    vector<string> preserved() override { return {"rbx","rsi","rdi","r12","r13","r14","r15"}; }
+    string land() override {
+        return "PUBLIC sugya_land\nsugya_land PROC\n  mov rbp, rcx\n  jmp qword ptr [rbp - 8]\nsugya_land ENDP\n"
+            ".data\nPUBLIC sugya_frame\nsugya_frame dq 0\n.code\n";
+    }
     set<string> moduleCalls; // functions of imported modules
     string symbol(string name) override {
-        for(string family:{"sugya_window_","sugya_math_","sugya_world_","sugya_file_","sugya_map_","sugya_task_"})
+        for(string family:{"sugya_window_","sugya_math_","sugya_world_","sugya_file_","sugya_map_","sugya_task_","sugya_throw","sugya_rethrow","sugya_catch","sugya_error_","sugya_uncaught"})
             if(name.rfind(family,0)==0) moduleCalls.insert(name);
         return name;
     }
@@ -635,8 +693,10 @@ struct WindowsX86: X86 {
             code<<"  mov [rsp + "<<32+8*(i-4)<<"], rax\n";
         }
         --depth;
+        unsave();
     }
     void call(string label) override {
+        mark(label);
         int reserve=callReserve;
         if(!reserve) reserve=32+(depth%2?8:0);
         if(!callReserve) code<<"  sub rsp, "<<reserve<<"\n";
@@ -784,12 +844,39 @@ struct Arm64: Target {
         return "[x9]";
     }
     void line(int n) override { code<<"  // line "<<n<<"\n"; }
-    void push() override { code<<"  str x0, [sp, #-16]!\n"; }
+    void push() override { code<<"  str x0, [sp, #-16]!\n"; saved.push_back(false); }
     void pop() override { popArgument(0); }
-    void popArgument(int i) override { code<<"  ldr x"<<i<<", [sp], #16\n"; }
+    void popArgument(int i) override { code<<"  ldr x"<<i<<", [sp], #16\n"; unsave(); }
     void prepareCall(size_t) override {}
     void popOperands() override { code<<"  mov x1, x0\n"; pop(); }
-    void call(string label) override { code<<"  bl "<<label<<"\n"; }
+    void call(string label) override { mark(label); code<<"  bl "<<label<<"\n"; }
+    void address(string reg,string label) {
+#ifdef __APPLE__
+        code<<"  adrp "<<reg<<", "<<label<<"@PAGE\n  add "<<reg<<", "<<reg<<", "<<label<<"@PAGEOFF\n";
+#else
+        code<<"  adrp "<<reg<<", "<<label<<"\n  add "<<reg<<", "<<reg<<", :lo12:"<<label<<"\n";
+#endif
+    }
+    void expectThrow(string pad,bool runtime) override {
+        address("x16",pad);
+        code<<"  str x16, [x29, #-8]\n";
+        if(!runtime) return;
+        address("x16",symbol("sugya_frame"));
+        code<<"  str x29, [x16]\n";
+    }
+    void arrive(int bytes) override { immediate("x9",bytes); code<<"  sub sp, x29, x9\n"; }
+    int savedBytes() override { return 16; }
+    void savedValue(int frame,size_t i) override { load(frame+16*int(i+1)); }
+    void unwind() override { code<<"  ldr x29, [x29]\n  ldr x16, [x29, #-8]\n  br x16\n"; }
+    int guardCount() override { return 10; }
+    void guard(int offset,bool save) override {
+        for(int i=19;i<29;++i,offset+=8) code<<(save?"  str x":"  ldr x")<<i<<", "<<variable(offset)<<"\n";
+    }
+    string land() override {
+        string name=symbol("sugya_land"), frame=symbol("sugya_frame");
+        return ".globl "+name+"\n"+name+":\n  mov x29, x0\n  ldr x16, [x29, #-8]\n  br x16\n"
+            ".data\n.p2align 3\n.globl "+frame+"\n"+frame+": .quad 0\n.text\n.p2align 2\n";
+    }
     void number(long long value) override { immediate("x0",value); }
     void argument(int i,long long value) override { immediate("x"+to_string(i),value); }
     void resultArgument() override {}
@@ -803,7 +890,7 @@ struct Arm64: Target {
         code<<"  adrp x0, "<<label<<"\n  add x0, x0, :lo12:"<<label<<"\n";
 #endif
     }
-    void drop() override { code<<"  add sp, sp, #16\n"; }
+    void drop() override { code<<"  add sp, sp, #16\n"; unsave(); }
     void load(int offset) override { string address=variable(offset); code<<"  ldr x0, "<<address<<"\n"; }
     void loadField(int offset) override { code<<"  ldr x0, [x0, #"<<offset<<"]\n"; }
     void popField(int offset) override {
@@ -847,7 +934,9 @@ struct Arm64: Target {
     void divide(bool remainder,string id) override {
         code<<"  cbz x1, Lerr"<<id<<"\n  cmn x1, #1\n  b.ne Ldiv"<<id
             <<"\n  mov x2, #0x8000000000000000\n  cmp x0, x2\n  b.ne Ldiv"<<id
-            <<"\nLerr"<<id<<":\n  bl "<<prefix<<"sugya_div_error\n  brk #1\nLdiv"<<id<<":\n";
+            <<"\nLerr"<<id<<":\n";
+        fatal("sugya_div_error");
+        code<<"Ldiv"<<id<<":\n";
         if (remainder) code<<"  sdiv x2, x0, x1\n  msub x0, x2, x1, x0\n";
         else code<<"  sdiv x0, x0, x1\n";
     }
@@ -922,7 +1011,7 @@ struct Arm64: Target {
         fromFloat(to==NUM_DOUBLE);
         return true;
     }
-    void saveRight() override { code<<"  str x1, [sp, #-16]!\n"; }
+    void saveRight() override { code<<"  str x1, [sp, #-16]!\n"; saved.push_back(false); }
     void restoreRight() override { popArgument(1); }
     // Apple passes variadic arguments differently, so do not call printf directly.
     void printNumber() override { runtime("sugya_print_number"); }
@@ -967,7 +1056,8 @@ struct Arm64: Target {
     string end() override { return ""; }
     string peephole(string input) override {
         const string save="  str x0, [sp, #-16]!",restore="  ldr x0, [sp], #16";
-        const vector<string> registers={"x19","x20","x21","x22","x23","x24"};
+        // An exception would lose variables in registers.
+        const vector<string> registers=catching?vector<string>{}:vector<string>{"x19","x20","x21","x22","x23","x24"};
         // A load or a store becomes a move, written with the target first.
         auto move=[](string row,const string& slot,const string& reg) {
             string other=row.substr(6,row.find(',')-6);
@@ -995,7 +1085,7 @@ struct Arm64: Target {
         bool dead=false;
         for(size_t i=0;i<rows.size();++i) {
             string row=rows[i];
-            if (!row.empty() && row.back()==':') dead=false;
+            if (!row.empty() && row[0]!=' ') dead=false; // a label or a directive
             if (dead) continue;
             size_t n=out.size();
             long long a,b;
@@ -1099,6 +1189,13 @@ struct Compiler {
         bool hasElse=false, before=false, thenReturns=false;
         string top="", counter=""; // of כל נ: where a round starts, and what counts
         vector<string> names={}, held={}; // variables of one round, and of all rounds
+        // Of נסי. The labels are the next תירוץ, לבסוף after an exception, and לבסוף.
+        // What לבסוף does at its end is in the held variables: 0 to go on, or an Exit.
+        enum Phase { NONE, TRY, CATCH, FINALLY } phase=NONE;
+        bool catches=false, catchesAll=false, finally=false, allReturn=true;
+        string first="", next="", thrown="", last="";
+        set<int> exits={};
+        bool leavesThrough() const { return finally && phase!=FINALLY; }
     };
     vector<Block> blocks;
     ostringstream literals;
@@ -1109,6 +1206,7 @@ struct Compiler {
     // הבטחה before any type is what an async function will return.
     // All but numbers are counted references.
     using Type=string;
+    using Row=pair<int,vector<string>>; // a line number and its tokens
     struct Method { string runtime; vector<Type> args; Type returns; };
     const Type integer="מנינא", textual="מילתא";
     const Type complex="מרוכב";
@@ -1347,6 +1445,293 @@ struct Compiler {
         taskCall(name=="כולם"?"all":"race");
         return promisePrefix+(name=="כולם"?arrayPrefix+type:type);
     }
+    // ---- Exceptions ----
+
+    const string attempt="נסי", handler="תירוץ", lastly="לבסוף", objection="קשיא";
+    const Type failure="תקלה"; // the built-in class, in a program with exceptions
+    enum Exit { THROW=1, RETURN, BREAK, CONTINUE };
+    // These words are not reserved either.
+    bool isAttempt(const vector<string>& row) { return row.size()==1 && row[0]==attempt; }
+    static bool isOther(const vector<string>& row,string symbols) {
+        return row.size()>1 && row[1].size()==1 && symbols.find(row[1])!=string::npos;
+    }
+    bool isClause(const vector<string>& row) {
+        return (row[0]==handler || row[0]==lastly) && !isOther(row,"=.([+-");
+    }
+    bool isThrow(const vector<string>& row) {
+        return row.size()>1 && row[0]==objection && !isOther(row,"=.[+-") && !named(objection);
+    }
+    // Whether anything in the program needs exceptions, before names are known.
+    bool usesExceptions(const vector<Row>& rows) {
+        bool ownObjection=false, throws=false;
+        for(auto& item:rows) {
+            auto& row=item.second;
+            if(isAttempt(row)) return true;
+            for(size_t i=0;i+1<row.size();++i) {
+                if(row[i]=="תולדת" && row[i+1]==failure) {
+                    bool own=false;
+                    for(auto& other:rows) own=own || (other.second.size()>1 && other.second[0]=="מינא" && other.second[1]==failure);
+                    if(!own) return true;
+                }
+                if(i && row[i]==objection && row[i+1]=="(" && (row[0]=="מהלך" || row[0]=="אמר" || row[0]=="אדהכי")) ownObjection=true;
+            }
+            throws=throws || isThrow(row);
+        }
+        return throws && !ownObjection;
+    }
+    // A reference that must be released if an exception comes before it is used.
+    void save(const Type& type) {
+        target.push();
+        if(managed(type)) target.own();
+    }
+    bool guarded=false; // C calls this function
+    int guardOffset=0;
+    void leaveFunction() {
+        if(guarded) target.guard(guardOffset,false);
+        target.leave();
+    }
+    // Where a function continues after an exception: it releases what it holds, and goes
+    // to its own נסי or to its caller.
+    struct Pad { vector<bool> saved; vector<int> slots; string to; };
+    map<string,pair<string,Pad>> pads; // of the current function
+    int padCount=0;
+    string landingPad(const string& called) {
+        static const set<string> safe={
+            "release","copy","join","print","print_number","print_numeric","array_of","extend","length","count","add",
+            "same","object","map_new","map_length","map_contains","map_find","map_set","map_remove","map_keys",
+            "text_compare","text_length","text_find","text_contains","text_starts","text_ends","text_trim","text_reverse",
+            "text_split","text_join","numeric_text","set_field","catch","error_class","uncaught",
+            "task_new","task_argument","task_receiver","task_start","task_sleep","task_all","task_finish"};
+        size_t at=called.find("sugya_");
+        if(at!=string::npos && safe.count(called.substr(at+6))) return "";
+        Pad pad;
+        pad.saved=target.saved;
+        vector<string> names;
+        for(size_t i=blocks.size();i-->0 && pad.to.empty();) {
+            auto& b=blocks[i];
+            names.insert(names.end(),b.names.begin(),b.names.end());
+            if(b.phase==Block::TRY) pad.to=b.catches?b.first:b.thrown;
+            else if(b.phase==Block::CATCH && b.finally) pad.to=b.thrown;
+            else names.insert(names.end(),b.held.begin(),b.held.end());
+        }
+        if(pad.to.empty()) {
+            names.clear();
+            for(auto& item:types) names.push_back(item.first);
+        }
+        for(auto& name:names) if(managed(types.at(name)) && !borrowed(name)) pad.slots.push_back(slot(name));
+        string key=pad.to+"|";
+        for(bool own:pad.saved) key+=own?'1':'0';
+        for(int offset:pad.slots) key+=" "+to_string(offset);
+        auto& found=pads[key];
+        if(found.first.empty()) found={"Lpad"+to_string(++padCount),pad};
+        return found.first;
+    }
+    void emitPads(const Function& f) {
+        const int frame=16*((variables+1)/2);
+        // Nothing here can throw, so this adds no other pads.
+        for(auto& item:pads) {
+            const Pad& pad=item.second.second;
+            target.label(item.second.first);
+            target.arrive(frame+target.savedBytes()*int(pad.saved.size()));
+            for(size_t i=0;i<pad.saved.size();++i) if(pad.saved[i]) {
+                target.savedValue(frame,i);
+                target.runtime("sugya_release");
+            }
+            for(int offset:pad.slots) {
+                target.variableArgument(offset);
+                target.runtime("sugya_release");
+            }
+            if(!pad.to.empty()) {
+                target.arrive(frame);
+                target.jump(pad.to);
+            } else if(current.empty()) target.runtime("sugya_uncaught");
+            else if(f.async) {
+                // async.c looks whether there is an exception.
+                target.number(0);
+                leaveFunction();
+            } else target.unwind();
+        }
+        pads.clear();
+    }
+    void setHeld(const string& name,long long value) {
+        target.number(value);
+        target.store(slot(name),{},false);
+    }
+    // Take a reference out of a hidden variable.
+    void moveHeld(const string& name) {
+        target.load(slot(name));
+        target.push();
+        setHeld(name,0);
+        target.pop();
+    }
+    // The names have a space, so no program can use them.
+    static string held(const Block& b,const string& what) { return what+" "+b.last; }
+    // Go to לבסוף of a block, and remember what to do after it.
+    void leaveThrough(Block& b,int exit) {
+        releaseVariables(b.names);
+        setHeld(held(b,"יציאה"),exit);
+        target.jump(b.last);
+        b.exits.insert(exit);
+    }
+    void releaseBlock(const Block& b) {
+        releaseVariables(b.names);
+        if(b.phase!=Block::NONE) releaseVariables(b.held);
+    }
+    // The result is ready.
+    void returnResult() {
+        size_t i=blocks.size();
+        while(i && !blocks[i-1].leavesThrough()) --i;
+        if(!i) { cleanup(); leaveFunction(); return; }
+        target.store(slot(held(blocks[i-1],"תוצאה")),{},false);
+        for(size_t k=blocks.size();k>i;--k) { releaseVariables(blocks[k-1].names); releaseVariables(blocks[k-1].held); }
+        leaveThrough(blocks[i-1],RETURN);
+    }
+    void leaveLoop(bool stop) {
+        for(size_t i=blocks.size();i-->0;) {
+            auto& b=blocks[i];
+            if(b.leavesThrough()) { leaveThrough(b,stop?BREAK:CONTINUE); return; }
+            releaseBlock(b);
+            if(!b.start.empty()) { target.jump(stop?b.end:b.start); return; }
+        }
+        throw runtime_error("מחוץ ללולאה");
+    }
+    void beginAttempt() {
+        string id=to_string(++serial);
+        Block b{"","Lend"+id,line,false,returned};
+        int depth=0;
+        for(size_t i=rowAt+1;i<body->size();++i) {
+            auto& row=(*body)[i].second;
+            if(row[0]=="כל" || row[0]=="אי" || isAttempt(row)) ++depth;
+            else if(row[0]=="הדרן") { if(!depth--) break; }
+            else if(!depth && isClause(row)) (row[0]==lastly?b.finally:b.catches)=true;
+        }
+        if(!b.catches && !b.finally) throw runtime_error(attempt+" צריך "+handler+" או "+lastly);
+        b.first=b.next="Lcatch"+id;
+        b.thrown="Lthrown"+id;
+        b.last="Lfinally"+id;
+        if(b.finally) {
+            target.number(0);
+            declareHeld(b,held(b,"יציאה"),integer);
+            declareHeld(b,held(b,"חריגה"),failure);
+            if(!current.empty()) declareHeld(b,held(b,"תוצאה"),result());
+        }
+        b.phase=Block::TRY;
+        blocks.push_back(b);
+    }
+    // The end of the part before a clause.
+    void endPart(Block& b) {
+        leaveScope(b.names);
+        b.allReturn=b.allReturn && returned;
+        returned=b.before;
+        target.jump(b.finally?b.last:b.end);
+    }
+    void beginClause() {
+        if(blocks.empty() || blocks.back().phase==Block::NONE) throw runtime_error(peek()+" ללא "+attempt);
+        auto& b=blocks.back();
+        if(b.phase==Block::FINALLY) throw runtime_error(lastly+" צריך להיות אחרון");
+        endPart(b);
+        if(take(lastly)) {
+            if(b.catches && !b.catchesAll) target.label(b.next);
+            target.label(b.thrown);
+            target.runtime("sugya_catch");
+            target.store(slot(held(b,"חריגה")),{},false);
+            setHeld(held(b,"יציאה"),THROW);
+            target.label(b.last);
+            b.phase=Block::FINALLY;
+            return;
+        }
+        next();
+        if(b.catchesAll) throw runtime_error(handler+" אחרי "+handler+" שמקבל הכל");
+        string id=to_string(++serial), after="Lcatch"+id;
+        target.label(b.next);
+        Type type=failure;
+        // A type, a name, both, or nothing.
+        if(pos+1<tokens.size() || classes.count(peek())) {
+            type=typeName();
+            if(!classes.count(type) || !fits(type,failure)) throw runtime_error(handler+" צריך "+failure+" או תולדת שלה, ולא "+type);
+        }
+        b.catchesAll=type==failure;
+        if(!b.catchesAll) {
+            for(auto& c:declared) if(fits(c.first,type)) {
+                target.runtime("sugya_error_class");
+                target.push();
+                target.number(c.second.id);
+                target.popOperands();
+                target.compare("==");
+                target.branch(true,"Lmatch"+id);
+            }
+            target.jump(after);
+            target.label("Lmatch"+id);
+        }
+        b.next=after;
+        b.phase=Block::CATCH;
+        target.runtime("sugya_catch");
+        if(peek().empty()) {
+            target.resultArgument();
+            target.runtime("sugya_release");
+        } else {
+            string name=identifier();
+            checkNew(name);
+            declareVariable(name,type);
+        }
+    }
+    // הדרן of נסי. The block is no longer there, so what follows leaves from outside it.
+    void endAttempt() {
+        Block b=blocks.back();
+        if(b.phase==Block::TRY) throw runtime_error(attempt+" צריך "+handler+" או "+lastly);
+        if(b.phase==Block::CATCH) {
+            endPart(b);
+            blocks.pop_back();
+            if(!b.catchesAll) {
+                target.label(b.next);
+                target.runtime("sugya_rethrow");
+            }
+            target.label(b.end);
+            returned=b.before || b.allReturn;
+            return;
+        }
+        bool lastReturns=returned;
+        leaveScope(b.names);
+        blocks.pop_back();
+        b.exits.insert(THROW);
+        for(int exit:b.exits) {
+            string skip="Lend"+to_string(++serial);
+            target.load(slot(held(b,"יציאה")));
+            target.push();
+            target.number(exit);
+            target.popOperands();
+            target.compare("==");
+            target.branch(false,skip);
+            if(exit==THROW) {
+                moveHeld(held(b,"חריגה"));
+                target.resultArgument();
+                target.runtime("sugya_throw");
+            } else if(exit==RETURN) {
+                if(managed(result())) moveHeld(held(b,"תוצאה"));
+                else target.load(slot(held(b,"תוצאה")));
+                returnResult();
+            } else leaveLoop(exit==BREAK);
+            target.label(skip);
+        }
+        leaveScope(b.held);
+        returned=b.before || b.allReturn || lastReturns;
+    }
+    void throwError() {
+        next();
+        Type type=expr();
+        if(type==textual) {
+            target.resultArgument();
+            target.runtime("sugya_throw_text");
+        } else {
+            if(numeric(type) || !accept(type,failure))
+                throw runtime_error(objection+" צריך "+textual+" או "+failure+", ולא "+type);
+            target.resultArgument();
+            target.runtime("sugya_throw");
+        }
+        returned=true;
+    }
+    const vector<Row>* body=nullptr; // of the current function
+    size_t rowAt=0;
     // Move the arguments to a task that runs the body, and return its promise.
     void startTask(const Function& f) {
         for(size_t i=0;i<f.args.size();++i) target.storeParameter(i,8*(i+1));
@@ -1675,7 +2060,7 @@ struct Compiler {
         for(size_t i=0;i<fields.size();++i) {
             if(i) expect(",");
             if(!accept(expr(),fields[i].type)) throw runtime_error("סוג שדה שגוי "+fields[i].name);
-            target.push();
+            save(fields[i].type);
         }
         expect(")");
     }
@@ -1718,10 +2103,10 @@ struct Compiler {
                 if(managed(field.type) && !isMaybe(field.type)) required|=1LL<<i;
                 target.number(0);
             }
-            target.push();
+            save(field.type);
         }
         createObject(type);
-        target.push();
+        save(type);
         callFunction(owner+".בנה",true);
         target.pop();
         if(required) {
@@ -1755,12 +2140,12 @@ struct Compiler {
             {"מפתחות",{"keys",{},arrayPrefix+key}}
         };
         if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+type+"."+name);
-        target.push();
+        save(type);
         if(name=="מצא" && isObject(value)) {
             // The alternative may be ליכא, and then so may the result.
             Type actual=expr();
             if((numeric(actual) && !accepts(actual,key)) || !accept(actual,key)) throw runtime_error("סוג ארגומנט שגוי, נדרש "+key);
-            target.push();
+            save(key);
             if(!take(",")) throw runtime_error("מספר ארגומנטים שגוי "+name);
             Type other=expr(), result=fits(other,value)?value:maybePrefix+value;
             if(!fits(other,result)) throw runtime_error("סוג ארגומנט שגוי, נדרש "+result);
@@ -1795,7 +2180,7 @@ struct Compiler {
         target.argument(1,managed(item));
         target.runtime("sugya_array_of");
         while(take(",")) {
-            target.push();
+            save(arrayPrefix+item);
             // Different subclasses make an array of the nearest class they share.
             Type actual=expr(), shared=common(item,actual);
             if(shared.empty()) throw runtime_error("סוג איבר שגוי, נדרש "+item);
@@ -1812,7 +2197,7 @@ struct Compiler {
     Type arrayMethod(const Type& type,string name) {
         Type item=element(type);
         if(name=="הוסף") {
-            target.push();
+            save(type);
             if(!accept(expr(),item)) throw runtime_error("סוג איבר שגוי, נדרש "+item);
             expect(")");
             target.joinArguments(0);
@@ -1844,7 +2229,7 @@ struct Compiler {
             {"חבר",{"join",{list},textual}}
         };
         if(!methods.count(name)) throw runtime_error("פעולה לא מוכרת "+textual+"."+name);
-        target.push();
+        save(textual);
         return runtimeCall(name,"sugya_text_",methods.at(name),1);
     }
     // One name may have several forms, which differ in their arguments.
@@ -1977,7 +2362,7 @@ struct Compiler {
                     }
                 }
                 args.push_back(actual);
-                target.push();
+                save(actual);
             } while(take(","));
             expect(")");
         }
@@ -2011,7 +2396,7 @@ struct Compiler {
             Type actual=expr();
             if((numeric(actual) && !accepts(actual,m.args[i])) || !accept(actual,m.args[i]))
                 throw runtime_error("סוג ארגומנט שגוי, נדרש "+m.args[i]);
-            target.push();
+            save(m.args[i]);
         }
         if(!take(")")) throw runtime_error("מספר ארגומנטים שגוי "+name);
         return finishCall(family+m.runtime,m.args.size()+saved,m.returns);
@@ -2035,20 +2420,24 @@ struct Compiler {
         chainEnd=string::npos;
         if(pos!=last || calledInChain) throw runtime_error("יעד השמה לא חוקי");
         if(isMaybe(type)) { present(); type=certain(type); }
-        target.push();
+        save(type);
         ++pos;
         bool mapped=false;
         if(indexed) {
             if(!isArray(type) && !isMap(type)) throw runtime_error("אין איברים לסוג "+type);
             mapped=isMap(type);
+            const Type key=isMap(type)?keyType(type):integer;
             index(type);
             type=element(type);
-        } else target.number((fieldOffset(type,identifier())-16)/8);
-        target.push();
+            save(key);
+        } else {
+            target.number((fieldOffset(type,identifier())-16)/8);
+            target.push();
+        }
         expect("=");
         Type actual=expr();
         if(!accept(actual,type)) throw runtime_error("אין להשים "+actual+" במקום "+type);
-        target.push();
+        save(type);
         target.prepareCall(3);
         for(int i=2;i>=0;--i) target.popArgument(i);
         target.runtime(mapped?"sugya_map_set":indexed?"sugya_set":"sugya_set_field");
@@ -2079,7 +2468,7 @@ struct Compiler {
         auto& f=functions.at(name);
         size_t count=0;
         if(method) {
-            if(owned) target.push();
+            if(owned) { target.push(); target.own(); }
             target.push(); ++count;
         }
         if (!take(")")) {
@@ -2087,7 +2476,8 @@ struct Compiler {
                 Type type=expr();
                 if(count<f.args.size() && !accept(type,f.args[count].type))
                     throw runtime_error("סוג ארגומנט שגוי "+f.args[count].name);
-                target.push(); ++count;
+                if(count<f.args.size()) save(f.args[count].type); else target.push();
+                ++count;
             } while (take(","));
             expect(")");
         }
@@ -2444,7 +2834,7 @@ struct Compiler {
                 // it. A call in the index may replace a field that holds one.
                 bool borrow=variable && !owned && isArray(type);
                 if(!owned && !borrow) retain();
-                target.push();
+                save(borrow?integer:type);
                 index(type);
                 target.joinArguments(0);
                 target.runtime(character?"sugya_text_at":isMap(type)?"sugya_map_get":borrow?"sugya_item":"sugya_get");
@@ -2487,7 +2877,7 @@ struct Compiler {
                 // This object may be a field that בנה has not set yet, also in other
                 // code, since בנה can call a method or pass דידי to a function.
                 if(!owned && !variable) target.requireObject();
-                if(owned) target.push();
+                if(owned) { target.push(); target.own(); }
                 target.loadField(offset);
                 if(owned) {
                     if(managed(type)) retain(isMaybe(type));
@@ -2534,7 +2924,7 @@ struct Compiler {
                 next();
                 plain(type,"אין לצרף ");
                 joinable(type);
-                target.push();
+                save(type);
                 Type right=expr(prec+1);
                 plain(right,"אין לצרף ");
                 joinable(right);
@@ -2545,7 +2935,7 @@ struct Compiler {
             }
             if (prec==3 && type==textual) {
                 next();
-                target.push();
+                save(textual);
                 Type right=expr(prec+1);
                 if(right!=textual) throw runtime_error("אין להשוות "+textual+" עם "+right);
                 target.joinArguments(0);
@@ -2559,7 +2949,7 @@ struct Compiler {
             }
             if ((op=="==" || op=="!=") && (type==nothing || isObject(certain(type)))) {
                 next();
-                target.push();
+                save(type);
                 checkComparable(type,expr(prec+1));
                 target.joinArguments(0);
                 target.runtime("sugya_same");
@@ -2611,9 +3001,15 @@ struct Compiler {
         if (take("הדר")) {
             if (current.empty()) throw runtime_error("הדר מחוץ לפעולה");
             if(!accept(expr(),result())) throw runtime_error("סוג החזרה שגוי, נדרש "+result());
-            cleanup();
+            returnResult();
             returned=true;
-            target.leave();
+        } else if (isAttempt(tokens)) {
+            next();
+            beginAttempt();
+        } else if (!blocks.empty() && blocks.back().phase!=Block::NONE && isClause(tokens)) {
+            beginClause();
+        } else if (isThrow(tokens)) {
+            throwError();
         } else if (take("תא")) {
             expect("שמע"); expect("(");
             Type type=expr();
@@ -2627,7 +3023,7 @@ struct Compiler {
             expect(")");
         } else if (take("ואי")) {
             expect("לאו");
-            if (blocks.empty() || !blocks.back().start.empty() || blocks.back().hasElse)
+            if (blocks.empty() || !blocks.back().start.empty() || blocks.back().hasElse || blocks.back().phase!=Block::NONE)
                 throw runtime_error("ואי לאו ללא אי מתאים");
             auto& b=blocks.back();
             leaveScope(b.names);
@@ -2640,16 +3036,14 @@ struct Compiler {
             returned=b.before;
         } else if (peek()=="פוק" || peek()=="זיל") {
             bool stop=next()=="פוק";
-            auto it=blocks.rbegin();
-            while (it!=blocks.rend() && it->start.empty()) ++it;
-            if (it==blocks.rend()) throw runtime_error("מחוץ ללולאה");
-            for (auto inner=blocks.rbegin();;++inner) {
-                releaseVariables(inner->names);
-                if (inner==it) break;
-            }
-            target.jump(stop?it->end:it->start);
+            leaveLoop(stop);
         } else if (take("הדרן")) {
             if (blocks.empty()) throw runtime_error("הדרן ללא פתיחה");
+            if (blocks.back().phase!=Block::NONE) {
+                endAttempt();
+                if (!peek().empty()) throw runtime_error("מילה מיותרת "+peek());
+                return;
+            }
             auto b=blocks.back(); blocks.pop_back();
             leaveScope(b.names);
             if (!b.counter.empty()) {
@@ -2802,7 +3196,6 @@ struct Compiler {
         size_t i=sourceOf(line);
         return (i?"בקובץ "+sources[i].path.u8string()+" ":"")+"בשורה "+to_string(line-sources[i].start);
     }
-    using Row=pair<int,vector<string>>;
     static bool importsFile(const vector<string>& row) {
         return row.size()>1 && row[0]=="אייתי" && row[1][0]=='"';
     }
@@ -2920,14 +3313,22 @@ struct Compiler {
         map<string,vector<Row>> bodies;
         vector<Row> rows;
         read(path,rows);
-        int nesting=0; string owner;
+        vector<bool> nesting; // whether each open block is נסי
+        string owner;
         string contract; // the one being read
         bool braces=false;
         auto checkClosed=[&] {
-            if (!owner.empty() || !contract.empty() || !current.empty() || nesting) throw runtime_error(braces?"חסר }":"חסר הדרן");
+            if (!owner.empty() || !contract.empty() || !current.empty() || !nesting.empty()) throw runtime_error(braces?"חסר }":"חסר הדרן");
         };
         for(auto& row:rows) if(row.second.size()>1 && row.second[1]==promise &&
             (row.second[0]=="מינא" || row.second[0]=="תנאי")) ownPromise=true;
+        if(usesExceptions(rows)) {
+            // The runtime creates these too, so this is always the first class.
+            target.catching=true;
+            classes[failure]={{"הודעה",textual}};
+            declared[failure]={"",1,0,{}};
+            target.landing=[this](const string& called) { return landingPad(called); };
+        }
         bool top=true; // only imports so far in this file
         size_t source=string::npos;
         for(size_t k=0;k<rows.size();++k) {
@@ -2979,7 +3380,8 @@ struct Compiler {
             if(braces) {
                 if(peek()=="הדרן") throw runtime_error("יש לסגור בלוק בעזרת }");
                 if(peek()=="}") {
-                    if(k+1<rows.size() && rows[k+1].second.front()=="ואי") {
+                    if(k+1<rows.size() && (rows[k+1].second.front()=="ואי" ||
+                       (!nesting.empty() && nesting.back() && isClause(rows[k+1].second)))) {
                         ++k;
                         line=rows[k].first;
                         tokens=rows[k].second;
@@ -2989,14 +3391,15 @@ struct Compiler {
                 // A method of an interface has no body.
                 bool body=contract.empty() && (peek()=="מהלך" || peek()=="אמר");
                 if(body || peek()=="בנה" || peek()=="מינא" || peek()=="תנאי" ||
-                   peek()=="כל" || peek()=="אי" || peek()=="ואי") {
+                   peek()=="כל" || peek()=="אי" || peek()=="ואי" || isAttempt(tokens) ||
+                   (!nesting.empty() && nesting.back() && isClause(tokens))) {
                     if(k+1==rows.size() || rows[k+1].second.front()!="{")
                         throw runtime_error("חסר {");
                     ++k;
                 }
             }
             if(take("תנאי")) {
-                if(nesting || !owner.empty() || !current.empty() || !contract.empty()) throw runtime_error("תנאי בתוך בלוק");
+                if(!nesting.empty() || !owner.empty() || !current.empty() || !contract.empty()) throw runtime_error("תנאי בתוך בלוק");
                 contract=identifier();
                 if(contract==integer || contract==textual || imported.count(contract) || (contract==complex && imported.count(mathematics))) throw runtime_error("שם לא חוקי");
                 if(shapes.erase(contract)) classes.erase(contract);
@@ -3010,7 +3413,7 @@ struct Compiler {
                 throw runtime_error("בתנאי יש רק חתימות של מהלכים");
             }
             if(take("מינא")) {
-                if(nesting || !owner.empty() || !current.empty()) throw runtime_error("מינא בתוך בלוק");
+                if(!nesting.empty() || !owner.empty() || !current.empty()) throw runtime_error("מינא בתוך בלוק");
                 owner=identifier();
                 if(owner==integer || owner==textual || imported.count(owner) || (owner==complex && imported.count(mathematics))) throw runtime_error("שם לא חוקי");
                 if(shapes.erase(owner)) classes.erase(owner);
@@ -3057,7 +3460,7 @@ struct Compiler {
                 throw runtime_error("נדרשת פעולה");
             }
             if (peek()=="מהלך" || peek()=="אמר" || peek()=="בנה") {
-                if (nesting || !current.empty()) throw runtime_error("פעולה בתוך בלוק");
+                if (!nesting.empty() || !current.empty()) throw runtime_error("פעולה בתוך בלוק");
                 bool constructor=peek()=="בנה";
                 Type returns=integer;
                 if(constructor) {
@@ -3101,13 +3504,13 @@ struct Compiler {
                 if(f.abstract) current.clear();
                 continue;
             }
-            if (peek()=="אי" || peek()=="כל") ++nesting;
+            if (peek()=="אי" || peek()=="כל" || isAttempt(tokens)) nesting.push_back(isAttempt(tokens));
             if (peek()=="הדרן") {
-                if (nesting) --nesting;
+                if (!nesting.empty()) nesting.pop_back();
                 else if (!current.empty() && tokens.size()==1) { current.clear(); continue; }
                 else throw runtime_error("הדרן לא תקין");
             }
-            if(current.empty() && !nesting && startsConstant()) recordConstant();
+            if(current.empty() && nesting.empty() && startsConstant()) recordConstant();
             else if(current.empty() && source) throw runtime_error("בקובץ מיובא מותרות רק הכרזות של מהלך, מינא, תנאי וקבוע");
             bodies[current].push_back({line,tokens});
         }
@@ -3128,16 +3531,26 @@ struct Compiler {
         auto emit=[&](string name, Function f) {
             current=name;
             slots.clear(); types.clear(); fixed.clear(); returned=false;
-            variables=f.args.size();
+            // With exceptions, the first place tells where to continue after one.
+            const int first=target.catching;
+            variables=first+f.args.size();
             target.code.str("");
+            target.saved.clear();
             for (size_t i=0;i<f.args.size();++i) {
-                slots[f.args[i].name]=8*(i+1);
+                slots[f.args[i].name]=8*(first+i+1);
                 types[f.args[i].name]=f.args[i].type;
-                target.storeParameter(i,8*(i+1));
+                target.storeParameter(i,8*(first+i+1));
             }
-            for (auto& row:bodies[name]) {
-                line=row.first;
-                tokens=row.second; pos=0;
+            guarded=target.catching && (name.empty() || f.async);
+            if(guarded) {
+                guardOffset=8*(variables+1);
+                variables+=target.guardCount();
+                target.guard(guardOffset,true);
+            }
+            body=&bodies[name];
+            for (rowAt=0;rowAt<body->size();++rowAt) {
+                line=(*body)[rowAt].first;
+                tokens=(*body)[rowAt].second; pos=0;
                 statement();
             }
             Type returns=f.async?promised(f.returns):f.returns;
@@ -3147,6 +3560,11 @@ struct Compiler {
             }
             cleanup();
             if(name.empty()) target.code<<finish;
+            if(target.catching) {
+                target.number(0);
+                leaveFunction();
+                emitPads(f);
+            }
             output<<target.function(f.async?f.body():f.label,variables);
             if(!f.async) return;
             target.code.str("");
@@ -3156,6 +3574,7 @@ struct Compiler {
         emit("",{target.symbol("main"),{},integer,0});
         for (auto& item:functions) if(!item.second.abstract) emit(item.first,item.second);
         output<<emitDispatchers();
+        if(target.catching) output<<target.land();
         string program=output.str();
         target.code.str("");
         if(tasks) taskCall("finish");

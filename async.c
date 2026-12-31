@@ -28,12 +28,23 @@ extern Value *sugya_extend(Value *a,intptr_t item);
 extern intptr_t sugya_item(Value *a,long long i);
 extern long long sugya_count(Value *a);
 extern void sugya_fail(const char *message);
+extern void sugya_die(const char *message);
+#ifdef SUGYA_EXCEPTIONS
+extern Value *sugya_error;      // see runtime.c
+extern void *sugya_frame;
+extern Value *sugya_catch(void);
+extern Value *sugya_error_of(Value *message);
+extern void sugya_throw(Value *error);
+extern void sugya_die_of(Value *error);
+#else
+extern void sugya_fail_text(Value *message);
+#endif
 
 enum { MOST_ARGUMENTS=6, STACK_BYTES=1<<20, MOST_SPARE=256 };
 
 static void *memory(void *old,size_t count,size_t bytes) {
     void *p=count>SIZE_MAX/2/bytes?NULL:realloc(old,count*bytes);
-    if(!p) sugya_fail("אין די זיכרון");
+    if(!p) sugya_die("אין די זיכרון");
     return p;
 }
 static double seconds(void) {
@@ -72,14 +83,15 @@ static int run_job(void) {
 // A promise is an object of three fields. The mask marks the result if it is counted,
 // so releasing and collecting need to know nothing about promises.
 enum { SETTLED, RESULT, WAITING };
+// What SETTLED holds. The result of a promise that failed is the exception.
+enum { NOT_YET, DONE, FAILED };
 // One reference is for whoever settles the promise, and one for the program.
 Value *sugya_task_promise(long long counted) {
     return sugya_retain(sugya_object(3,counted?(size_t)1<<RESULT:0));
 }
-// Takes over the result and the reference of whoever settles.
-void sugya_task_settle(Value *promise,intptr_t result) {
+static void settle(Value *promise,intptr_t result,int how) {
     promise->fields[RESULT]=result;
-    promise->fields[SETTLED]=1;
+    promise->fields[SETTLED]=how;
     Job *last=(Job*)promise->fields[WAITING];
     promise->fields[WAITING]=0;
     if(last) {
@@ -92,8 +104,42 @@ void sugya_task_settle(Value *promise,intptr_t result) {
     }
     sugya_release(promise);
 }
+// Takes over the result and the reference of whoever settles.
+void sugya_task_settle(Value *promise,intptr_t result) { settle(promise,result,DONE); }
+#ifdef SUGYA_EXCEPTIONS
+// Promises that failed while nothing waited for them. WAITING tells whether something
+// did later. As in Node, the program ends if nothing does before all jobs are done.
+static Value *unhandled;
+static void reject(Value *promise,Value *error) {
+    promise->mask|=(size_t)1<<RESULT;
+    if(!promise->fields[WAITING]) {
+        if(!unhandled) unhandled=sugya_array(0,1);
+        sugya_extend(unhandled,(intptr_t)sugya_retain(promise));
+    }
+    settle(promise,(intptr_t)error,FAILED);
+}
+static void check_unhandled(void) {
+    if(!unhandled) return;
+    Value *all=unhandled;
+    unhandled=NULL;
+    for(long long i=0;i<sugya_count(all);++i) {
+        Value *promise=(Value*)sugya_item(all,i);
+        if(!promise->fields[WAITING]) sugya_die_of((Value*)promise->fields[RESULT]);
+        sugya_release(promise);
+    }
+    sugya_release(all);
+}
+void sugya_task_fail(Value *promise,Value *message) { reject(promise,sugya_error_of(message)); }
+#else
+static void check_unhandled(void) {}
+void sugya_task_fail(Value *promise,Value *message) { (void)promise; sugya_fail_text(message); }
+#endif
 static void when_settled(Value *promise,Job *job) {
-    if(promise->fields[SETTLED]) { enqueue(&ready,job); return; }
+    if(promise->fields[SETTLED]) {
+        if(promise->fields[SETTLED]==FAILED) promise->fields[WAITING]=1;
+        enqueue(&ready,job);
+        return;
+    }
     Job *last=(Job*)promise->fields[WAITING];
     enqueue(&last,job);
     promise->fields[WAITING]=(intptr_t)last;
@@ -184,6 +230,10 @@ static void run_functions(void) {
         if(t->receiver) sugya_release(t->receiver);
         t->done=1;
         --unfinished;
+#ifdef SUGYA_EXCEPTIONS
+        if(sugya_error) reject(t->promise,sugya_catch());
+        else
+#endif
         sugya_task_settle(t->promise,result);
         suspend();
     }
@@ -200,9 +250,9 @@ static Task *new_task(void) {
     }
     Task *t=memory(NULL,1,sizeof *t);
 #ifdef _WIN32
-    if(!IsThreadAFiber() && !ConvertThreadToFiberEx(NULL,FIBER_FLAG_FLOAT_SWITCH)) sugya_fail("אין די זיכרון");
+    if(!IsThreadAFiber() && !ConvertThreadToFiberEx(NULL,FIBER_FLAG_FLOAT_SWITCH)) sugya_die("אין די זיכרון");
     t->context=CreateFiberEx(0,STACK_BYTES,FIBER_FLAG_FLOAT_SWITCH,fiber,NULL);
-    if(!t->context) sugya_fail("אין די זיכרון");
+    if(!t->context) sugya_die("אין די זיכרון");
 #else
     // Memory is used only when it is touched. The lowest page stays closed, so that a
     // recursion without end stops there.
@@ -211,7 +261,7 @@ static Task *new_task(void) {
     flags|=MAP_NORESERVE;
 #endif
     char *stack=mmap(NULL,STACK_BYTES,PROT_READ|PROT_WRITE,flags,-1,0);
-    if(stack==MAP_FAILED || mprotect(stack,(size_t)sysconf(_SC_PAGESIZE),PROT_NONE)) sugya_fail("אין די זיכרון");
+    if(stack==MAP_FAILED || mprotect(stack,(size_t)sysconf(_SC_PAGESIZE),PROT_NONE)) sugya_die("אין די זיכרון");
     t->stack=stack;
     // As sugya_task_switch leaves it. A call also puts a return address on the x86-64
     // stack, which aligns it, and here is empty.
@@ -324,6 +374,7 @@ static void wait_for(double wait) {
 // will be. Jobs come first, and each timer is followed by the jobs that it causes.
 static int step(void) {
     if(run_job()) return 1;
+    check_unhandled();
     poll_requests(0);
     if(ready || timer_due(seconds())) return 1;
     if(!timer_count && !sugya_task_poll) return 0;
@@ -336,9 +387,12 @@ static int step(void) {
 
 static int main_continues;
 static void continue_main(Job *job) { (void)job; main_continues=1; }
-static void stuck(void) { sugya_fail("המתן להבטחה שלא תתקיים לעולם"); }
+static void stuck(void) { sugya_die("המתן להבטחה שלא תתקיים לעולם"); }
 
 intptr_t sugya_task_await(Value *promise) {
+#ifdef SUGYA_EXCEPTIONS
+    void *frame=sugya_frame;    // others change it
+#endif
     if(current) {
         when_settled(promise,&current->job);
         suspend();
@@ -350,7 +404,14 @@ intptr_t sugya_task_await(Value *promise) {
         while(!main_continues) if(!step()) stuck();
     }
     intptr_t result=result_of(promise);
+#ifdef SUGYA_EXCEPTIONS
+    int failed=promise->fields[SETTLED]==FAILED;
     sugya_release(promise);
+    sugya_frame=frame;
+    if(failed) sugya_throw((Value*)result);
+#else
+    sugya_release(promise);
+#endif
     return result;
 }
 // The main program ended. As in JavaScript, everything that it started goes on.
@@ -366,12 +427,19 @@ typedef struct Group { Value *promise; int first,counted; long long count,left; 
 static void member_settled(Job *job) {
     Member *m=(Member*)job;
     Group *g=m->group;
+#ifdef SUGYA_EXCEPTIONS
+    // The first failure is that of the group. Later ones are not reported.
+    if(m->promise->fields[SETTLED]==FAILED && g->promise) {
+        reject(g->promise,(Value*)result_of(m->promise));
+        g->promise=NULL;
+    }
+#endif
     if(g->first && g->promise) {
         sugya_task_settle(g->promise,result_of(m->promise));
         g->promise=NULL;
     }
     if(--g->left) return;
-    if(!g->first) {
+    if(!g->first && g->promise) {
         Value *results=sugya_array(0,g->counted);
         for(long long i=0;i<g->count;++i) sugya_extend(results,result_of(g->members[i].promise));
         sugya_task_settle(g->promise,(intptr_t)results);
@@ -381,9 +449,14 @@ static void member_settled(Job *job) {
 }
 static Value *group(Value *promises,int counted,int first) {
     long long count=sugya_count(promises);
+    if(first && !count) {
+#ifdef SUGYA_EXCEPTIONS
+        sugya_release(promises);
+#endif
+        sugya_fail("הבטחה.ראשון צריך לפחות הבטחה אחת");
+    }
     Value *promise=sugya_task_promise(first?counted:1);
     if(!count) {
-        if(first) sugya_fail("הבטחה.ראשון צריך לפחות הבטחה אחת");
         sugya_task_settle(promise,(intptr_t)sugya_array(0,counted));
     } else {
         Group *g=memory(NULL,sizeof *g/sizeof(Member)+1+(size_t)count,sizeof(Member));
@@ -420,8 +493,17 @@ double sugya_task_left(void) {
 }
 // Only the timers that are due now, or those that they start could hold up a frame.
 void sugya_task_run(void) {
+#ifdef SUGYA_EXCEPTIONS
+    void *frame=sugya_frame;
+#endif
     double now=seconds();
-    do while(run_job()); while(timer_due(now));
+    do {
+        while(run_job());
+        check_unhandled();
+    } while(timer_due(now));
+#ifdef SUGYA_EXCEPTIONS
+    sugya_frame=frame;
+#endif
 }
 void sugya_task_pause(double wait) {
     double end=seconds()+wait,left;

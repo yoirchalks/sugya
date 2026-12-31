@@ -60,6 +60,7 @@ behavior is explicitly described elsewhere in this guide.
 | Nested arrays | ✅ | An array may hold arrays or maps, to any depth. |
 | Maps | ✅ | Built-in `מילון` from integers or text to any type. |
 | Async functions | ✅ | `אדהכי` before `מהלך`, `המתן` and `הבטחה`, on one thread. |
+| Exceptions | ✅ | `נסי`, `תירוץ`, `לבסוף` and `קשיא`, also for errors of the runtime. |
 | Objects as function arguments | ✅ | Parameters may be typed as text or a class. |
 | Returning objects from functions | ✅ | A return type precedes the function name. |
 
@@ -137,6 +138,36 @@ to, so when it waits it calls `step()` itself.
 
 The label of an async function is a wrapper from `startTask()`, which moves the arguments to
 a new task and starts the body. So a call, also through a dispatcher, is like any other.
+
+### Exceptions
+
+A program is `catching` if it uses `נסי`, `קשיא` with a value or a class that inherits from
+`תקלה`, which `usesExceptions()` finds before the first pass. Any other program must compile to
+the same assembly as without this feature, and contain none of its symbols. The launchers and
+tests compile `runtime.c` and `async.c` with `SUGYA_EXCEPTIONS` when the assembly contains
+`sugya_land`.
+
+In a catching program:
+
+- The first slot of every frame, `[rbp-8]`, holds the address of a landing pad. The code stores
+  it before each call that can throw, and for a call of the runtime also stores the frame in
+  `sugya_frame`.
+- To throw, the runtime sets `sugya_error` and calls `sugya_land` with that frame, which jumps
+  to its pad. C frames in between are dropped, so nothing may be left for them to do.
+- A pad, from `emitPads()`, releases the temporaries on the stack and the variables that exist
+  at that point. Then it goes to the `נסי` of the function, or to the pad of the caller.
+- `Target::saved` lists the operands on the stack, and `own()` marks those that hold a
+  reference. A new operation that pushes or pops operands must keep this list right.
+- The pad of the main program calls `sugya_uncaught()`. An async function gives its error to
+  its promise, and `check_unhandled()` ends the program if nobody waits for it.
+- `לבסוף` is compiled once. Hidden variables hold why it was entered, and the error or result.
+- The main program and async bodies save the registers that calls preserve, and variables are
+  not kept in registers, since a pad could not know what they held.
+
+A function of the runtime that takes over references and then fails must release them first, with
+`LOSE()`. It does nothing in other programs, where failing ends the process. Use `sugya_die()`
+for an error that must not be caught, such as a lack of memory. A runtime function that cannot
+throw may be added to `safe` in the compiler, which then stores no pad before it.
 
 ### Window
 
@@ -932,9 +963,12 @@ Update this list when a change removes a limitation or adds one.
 ### Limitations of the compiler
 
 - There is no separate intermediate representation.
-- Optimization is limited to small rewrites of the assembly. There is no register allocation.
+- Optimization is limited to small rewrites of the assembly. Registers hold only some variables of a function.
 - Reference counting is not safe for use from several threads, so async functions share one.
 - A task has a stack of 1 MB, less than the main program.
+- With `-O`, a program that uses exceptions keeps its variables in memory.
+- After an error of `כוותא` that is caught, or an assignment to a field of `ליכא`, a value may
+  stay allocated until the program ends.
 - Files, `עלמא.שורה()` and requests without `המתן` hold up all tasks.
 - The `Value` layout and the calling conventions are fixed.
 

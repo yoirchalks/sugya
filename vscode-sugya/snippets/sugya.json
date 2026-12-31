@@ -26,6 +26,17 @@
     ],
     "description": "Declare a Sugya async function"
   },
+  "Try": {
+    "prefix": "try",
+    "body": [
+      "נסי {",
+      "    $0",
+      "} תירוץ ${1:ת} {",
+      "    תא שמע(${1:ת}.הודעה)",
+      "}"
+    ],
+    "description": "Catch an error"
+  },
   "Class": {
     "prefix": "class",
     "body": [

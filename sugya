@@ -60,7 +60,7 @@ home=$(CDPATH= cd "$(dirname "$self")" && pwd -P)
 [ "$#" -gt 0 ] || misuse "Expected a command"
 case $1 in
     run|build|asm|check|new) mode=$1; shift;;
-    init|add|remove|install|update|search|versions|bump|publish|verify) exec sh "$home/package.sh" "$@";;
+    init|add|remove|install|update|search|versions|bump|publish|verify|archive) exec sh "$home/package.sh" "$@";;
     help|-h|--help) show_help; exit;;
     version|-V|--version) echo "sugya $version"; exit;;
     *.sugya) mode=run;;

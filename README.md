@@ -1363,6 +1363,14 @@ that you publish.
 
 If the registry does not let you write to it, `publish` shows the line to propose.
 
+The registry keeps a copy of the code of every version, as a Git tag such as `json/1.0.0`,
+so a version can still be installed if its author removes or changes the repository. Read
+the code of a version there before you add it, for example at
+`https://github.com/yoirchalks/sugya-registry/tree/json/1.0.0`. The tag is the same commit
+that the registry lists, which `add` checks. A version added by a pull request gets its
+copy when a maintainer of the registry runs `sugya archive` in a checkout of it; until
+then, it comes from the repository of its author.
+
 ## 9. Use the launcher
 
 ```sh

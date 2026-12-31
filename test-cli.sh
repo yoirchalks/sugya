@@ -162,6 +162,16 @@ same '1.0.0
 1.10.0
 2.0.0' sugya versions מילים
 rejects 'no package' versions missing
+# The registry keeps a copy of each version, which installs when the author removes it.
+same "$(git -C greet rev-parse HEAD)" git -C registry.git rev-parse refs/tags/greet/0.1.0
+same "$(git -C מילים rev-parse HEAD)" git -C registry.git rev-parse refs/tags/מילים/2.0.0
+mv greet.git gone.git; mv מילים.git gone-words.git
+mkdir copies; cd copies
+sugya add greet > /dev/null
+printf 'אייתי "@greet"\nתא שמע(ברכה())\n' > main.sugya
+same שנים sugya run main.sugya
+cd ..; rm -rf copies
+mv gone.git greet.git; mv gone-words.git מילים.git
 
 mkdir -p 'my app/src'
 cd 'my app'
@@ -253,6 +263,7 @@ printf 'package greet\nversion 0.2.0\nrequire מילים 1.10.0\n' > sugya.packa
 git commit -q -a -m 0.2.0
 git push -q origin HEAD
 rejects '^  0.2.0 file://.*greet.git [0-9a-f]\{40\}$' publish
+grep -q 'sugya archive' err || die 'archive notice'
 cd ..
 # A registry that points at another package is not believed.
 rm registry.git/hooks/pre-receive
@@ -375,7 +386,27 @@ rejects 'was removed' verify
 undo; echo "$good" > packages/tested; echo x > other; propose
 rejects 'separately' verify
 undo
+# After a pull request is merged, archive keeps a copy of what has none. A line that
+# names another package, added for a test below, gets none and does not hold up the rest.
+# archive EXPECTED: run it, and expect this output and a refusal of that line
+archive() {
+    status=0
+    sugya archive > out 2> err || status=$?
+    [ $status = 1 ] || die "archive status $status"
+    same "$1" cat out
+    grep -q 'false 1.0.0 is of another package' err || die "archive: $(cat err)"
+}
+archive ''
+echo "$good" > packages/tested; propose; git push -q origin HEAD
+archive 'Kept a copy of tested 1.0.0'
+same "${good##* }" git -C ../registry.git rev-parse refs/tags/tested/1.0.0
+archive ''
+git -C ../registry.git tag -f tested/1.0.0 "$(git -C ../tested rev-parse HEAD~1)" > /dev/null
+rejects 'The copy of tested 1.0.0 is' archive
+git -C ../registry.git tag -f tested/1.0.0 "${good##* }" > /dev/null
+rejects 'takes no arguments' archive extra
 cd ..
+rejects 'checkout of the registry' archive
 
 mkdir last; cd last
 rejects 'of another package' add false
